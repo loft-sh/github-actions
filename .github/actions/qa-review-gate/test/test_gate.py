@@ -1371,6 +1371,10 @@ def test_a_pr_run_is_credited_only_for_the_base_it_merged_with(monkeypatch):
     dispatch["display_title"] = f"E2E (x) at {HEAD} onto main"
     assert "skip" not in gate.collect_ci({"workflow_run": dispatch}, "o/r", "tok")
     assert gate.run_base({"event": "workflow_dispatch", "display_title": "E2E (go onto x) at abc"}) is None  # a filter, not a base
+    legacy = {**ci_run(), "event": "workflow_dispatch", "display_title": "Pro E2E", "path": ".github/workflows/e2e.yaml"}
+    assert "skip" not in gate.collect_ci({"workflow_run": legacy}, "o/r", "tok")
+    bound = gate.collect_ci({"workflow_run": legacy}, "o/r", "tok", base_bound={"e2e.yaml"})  # a branch from before the title
+    assert "names no base" in bound["skip"]
 
 
 def test_ci_run_for_an_older_head_is_superseded(monkeypatch):
@@ -1416,7 +1420,7 @@ def test_ci_unreadable_report_asks_a_person(monkeypatch):
 FLOWS = "E2E flows"
 
 
-def history(monkeypatch, runs, artifacts, reports, lines=2, by_branch=(), workflows=frozenset({"E2E", FLOWS})):
+def history(monkeypatch, runs, artifacts, reports, lines=2, by_branch=(), workflows=frozenset({"E2E", FLOWS}), base_bound=()):
     """collect_ci over `runs` beside the finishing run 7; artifacts {run id: [artifact]},
     reports {artifact id: [(line, state, attempts)] or a whole report}."""
     patch = "@@ -1,0 +1,%d @@" % lines + "".join(f'\n+\tIt("s{n}", func() {{' for n in range(1, lines + 1))
@@ -1445,7 +1449,7 @@ def history(monkeypatch, runs, artifacts, reports, lines=2, by_branch=(), workfl
     monkeypatch.setattr(gate, "gh_api", api)
     monkeypatch.setattr(gate, "download_report", download)
     run = {**ci_run(), "name": "E2E", "workflow_id": 70, "event": "workflow_dispatch", "display_title": "E2E"}
-    return gate.collect_ci({"workflow_run": run}, "o/r", "tok", workflows=workflows)["check"]
+    return gate.collect_ci({"workflow_run": run}, "o/r", "tok", workflows=workflows, base_bound=base_bound)["check"]
 
 
 def older(**fields):
@@ -1519,6 +1523,14 @@ def test_ci_reads_only_runs_of_the_listed_workflows_for_this_head(monkeypatch):
                      older(event="workflow_dispatch", display_title=f"E2E (x) at {HEAD} onto release-1.0")):
         check = history(monkeypatch, [stranger], {5: [art(1)], 7: [art(2)]}, {1: passed, 2: []}, lines=1)
         assert check["conclusion"] == "failure", stranger
+
+
+def test_ci_an_untitled_dispatch_of_a_base_bound_workflow_is_not_credited(monkeypatch):
+    """A branch from before the run title: its Pro report may be for the base before a retarget."""
+    legacy = older(event="workflow_dispatch", display_title="Pro E2E", path=".github/workflows/e2e.yaml")
+    artifacts, reports = {5: [art(1)], 7: [art(2, at="2026-01-02T00:00:00Z")]}, {1: [(1, "passed", 1)], 2: [(1, "skipped", 0)]}
+    assert history(monkeypatch, [legacy], artifacts, reports, lines=1)["conclusion"] == "success"
+    assert history(monkeypatch, [legacy], artifacts, reports, lines=1, base_bound={"e2e.yaml"})["conclusion"] == "failure"
 
 
 def test_ci_matches_runs_by_workflow_id_not_by_run_name(monkeypatch):
