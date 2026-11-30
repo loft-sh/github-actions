@@ -740,3 +740,24 @@ def test_main_mount_of_an_empty_file_fails_before_any_call(run_mod, monkeypatch,
     assert "reason=input-file is empty" in _output(run_mod)
     assert client.uploads == []
     assert client.create_kwargs is None
+
+
+def test_interrupt_mid_poll_still_deletes_the_upload(run_mod):
+    # A cancelled job sends SIGINT first, which Python raises as
+    # KeyboardInterrupt: not an Exception, so only the finally sees it.
+    # The upload delete runs before anything else in that finally.
+    client = FakeClient(statuses=("running",))
+    calls = {"n": 0}
+    original = client.beta.sessions.retrieve
+
+    def retrieve(sid):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise KeyboardInterrupt
+        return original(sid)
+
+    client.beta.sessions.retrieve = retrieve
+    with pytest.raises(KeyboardInterrupt):
+        _run_mounted(run_mod, client)
+    assert client.deleted_files == ["file_test"]
+    assert client.cleanup_order[:2] == ["upload", "delete-file"]
