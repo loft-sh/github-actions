@@ -54,7 +54,7 @@ MARKER = re.compile(
     r"<!--\s*qa-review\s+verdict=(?P<verdict>[a-z_]+)\s+classes=(?P<classes>\S*)"
     r"\s+head=(?P<head>[0-9a-f]{40})\s+base=(?P<base>\S+)\s*-->"
 )
-RUN_BASE = re.compile(r"\bonto (\S+)")  # the e2e run title names the base its merge commit used
+RUN_BASE = re.compile(r"\bonto (\S+)$")  # the e2e run title ends with the base the run tested against
 CONCLUSION = {"block": "failure", "pass": "success", "needs_human": "action_required",
               "not_run": "action_required"}
 CLASS_WORDS = {"a": "need a test", "b": "weak test", "c": "no test", "d": "product gap"}
@@ -802,12 +802,13 @@ def run_pr_number(run, repo, token):
 
 
 def run_base(run):
-    """The base a PR-triggered e2e run merged the head with, from its title (`onto <ref>`);
-    a dispatch run checks out the head alone, so its report holds for any base."""
-    if run.get("event") != "pull_request":
-        return None
+    """The base an e2e run tested against, from its title (`onto <ref>`). A PR-triggered run
+    must name it. A dispatch run names it only when its suite depends on the base; one that
+    names none checked out the head alone, so its report holds for any base."""
     named = RUN_BASE.search(run.get("display_title") or "")
-    return named.group(1) if named else ""
+    if named:
+        return named.group(1)
+    return "" if run.get("event") == "pull_request" else None
 
 
 def run_target(run, repo, token):

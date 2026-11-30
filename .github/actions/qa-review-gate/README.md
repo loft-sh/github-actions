@@ -72,8 +72,9 @@ run combines only tree results graded against the same base. A PR-triggered e2e 
 tests the merge commit of the head and the base at that moment, so its `run-name` must
 name that base (`... onto <base-ref>`, from `github.event.pull_request.base.ref`): a run
 that names another base than the PR now targets, or none, is not credited, and a new run
-grades the PR. A `/test-e2e` dispatch checks out the head alone, so its report holds for
-any base. A retarget whose diff cannot be listed (the compare cap) withdraws the pass the same
+grades the PR. A dispatch run that names no base (`/test-e2e` on Platform) checks out the head alone, so
+its report holds for any base. A dispatch whose suite depends on the base ends its `run-name`
+with `onto <base-ref>` too, and is then credited only for that base. A retarget whose diff cannot be listed (the compare cap) withdraws the pass the same
 way. The sweep grades each PR as it is at that moment, not as the open-PR list captured it
 (the missing checks are counted on the current head), and checks the base again after
 writing. Every gate job that writes to a head queues on that head (the tested commit for an

@@ -1366,6 +1366,11 @@ def test_a_pr_run_is_credited_only_for_the_base_it_merged_with(monkeypatch):
     assert "skip" not in gate.collect_ci({"workflow_run": run}, "o/r", "tok")
     dispatch = {**ci_run(), "event": "workflow_dispatch", "display_title": f"E2E for PR #9 (x) at {HEAD}"}
     assert "skip" not in gate.collect_ci({"workflow_run": dispatch}, "o/r", "tok")  # the head alone, any base
+    dispatch["display_title"] = f"E2E (x) at {HEAD} onto release-1.0"  # a suite that depends on the base
+    assert "onto release-1.0, the PR now targets main" in gate.collect_ci({"workflow_run": dispatch}, "o/r", "tok")["skip"]
+    dispatch["display_title"] = f"E2E (x) at {HEAD} onto main"
+    assert "skip" not in gate.collect_ci({"workflow_run": dispatch}, "o/r", "tok")
+    assert gate.run_base({"event": "workflow_dispatch", "display_title": "E2E (go onto x) at abc"}) is None  # a filter, not a base
 
 
 def test_ci_run_for_an_older_head_is_superseded(monkeypatch):
@@ -1510,7 +1515,8 @@ def test_ci_reads_only_runs_of_the_listed_workflows_for_this_head(monkeypatch):
     passed = [(1, "passed", 1)]
     for stranger in (older(workflow_id=60), older(event="schedule"), older(conclusion="cancelled"),
                      older(display_title=f"E2E for PR #9 (x) at {OTHER}"),
-                     older(display_title=f"E2E for PR #8 (x) at {HEAD}")):
+                     older(display_title=f"E2E for PR #8 (x) at {HEAD}"),
+                     older(event="workflow_dispatch", display_title=f"E2E (x) at {HEAD} onto release-1.0")):
         check = history(monkeypatch, [stranger], {5: [art(1)], 7: [art(2)]}, {1: passed, 2: []}, lines=1)
         assert check["conclusion"] == "failure", stranger
 
