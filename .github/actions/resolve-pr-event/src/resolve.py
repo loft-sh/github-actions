@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Resolve merged pull requests using trusted GitHub events and API data."""
 import json
+import http.client
 import os
 import re
 import sys
@@ -68,7 +69,7 @@ class API:
             except urllib.error.HTTPError as exc:
                 if (exc.code != 429 and not 500 <= exc.code <= 599) or attempt == len(API_RETRY_DELAYS):
                     raise RuntimeError('GitHub API request failed (HTTP %d)' % exc.code) from exc
-            except (urllib.error.URLError, OSError) as exc:
+            except (urllib.error.URLError, OSError, http.client.IncompleteRead) as exc:
                 if attempt == len(API_RETRY_DELAYS):
                     raise RuntimeError('GitHub API request failed after retries') from exc
             time.sleep(API_RETRY_DELAYS[attempt])
