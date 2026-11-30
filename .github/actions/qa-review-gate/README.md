@@ -189,6 +189,11 @@ second artifact of the same name, so each artifact is read by its id. A spec a l
 (`skipped`, `NumAttempts` 0) never replaces a real attempt, and a dry-run suite counts
 for nothing.
 
+A suite that no CI runs (a flow that waits for its environment) would keep `qa-test-run` red
+for every PR that adds a spec to it. List its path in `parked-paths`: new specs in a file under
+it are not required, and the run log names each file that was left out. Remove the path when a
+workflow runs the suite again.
+
 A repo whose e2e workflows each test one source tree lists them in `report-trees`
 (`artifact=path-prefix`; vcluster-pro: `ginkgo-report=` for Pro and
 `oss-ginkgo-report=staging/github.com/loft-sh/vcluster/` for OSS). Each run grades the
@@ -250,6 +255,7 @@ checkout and the event filter.
 |   override-logins    | string |  false   |                                                                                    |                                                                                              Comma-separated logins allowed to run /qa-review <br>override, on top of override-teams.                                                                                               |
 |    override-teams    | string |  false   |       `"loft-sh/eng-tech-leads,loft-sh/eng-staff-engineers,loft-sh/eng-qa"`        |                                                                                Comma-separated org/slug teams whose members may <br>run /qa-review override. Membership is read <br>with org-token.                                                                                 |
 |     panel-login      | string |  false   |                                    `"loft-bot"`                                    |                                                                                                     Login that posts the panel review. <br>Reviews by anyone else are ignored.                                                                                                      |
+|     parked-paths     | string |  false   |                                                                                    |                                  Comma-separated glob patterns (the qa-paths syntax) of e2e <br>suites that no CI runs. New <br>specs in a file under one <br>are not required by the test-run <br>check. Empty: every new spec is <br>required.                                    |
 |      pr-number       | string |  false   |                                                                                    |                                                             sweep mode: grade this one PR <br>under its head queue. Empty: list <br>the open PRs lacking a check <br>and start one run of caller-workflow <br>per PR.                                                               |
 |       qa-paths       | string |  false   | `"e2e*/**,staging/github.com/loft-sh/vcluster/e2e/**,.github/workflows/e2e*.yaml"` |                                                        Comma-separated glob patterns of the QA-owned <br>paths the review panel runs on. <br>A PR that touches none of <br>them passes both check-runs as out <br>of scope.                                                         |
 |       qa-team        | string |  false   |                                 `"loft-sh/eng-qa"`                                 |                                                                                           org/slug of the team asked for <br>a review on /qa-review human. Empty <br>skips the request.                                                                                             |

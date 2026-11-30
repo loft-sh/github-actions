@@ -598,12 +598,17 @@ def decide_comment(event, override_logins, check_name, test_check="qa-test-run",
 
 def added_specs(diff):
     """Specs the diff adds in e2e Go files, as {path, line, text}: an `It("...")`,
-    `Specify("...")` or table `Entry("...")` on an added line, with its line in the new file."""
+    `Specify("...")` or table `Entry("...")` on an added line, with its line in the new file.
+    A file under a parked path (`parked-paths`: a suite no CI runs) is left out."""
     specs, in_e2e_go, path, line = [], False, "", 0
+    parked = parse_paths(os.environ.get("INPUT_PARKED_PATHS", ""))
     for raw in diff.splitlines():
         if raw.startswith("+++ "):
             path = raw[4:].removeprefix("b/")
             in_e2e_go = path.endswith(".go") and ("/e2e" in f"/{path}")
+            if in_e2e_go and qa_owned([path], parked):
+                print(f"::notice::qa-review-gate: {path} is under a parked path, no CI runs it; its new specs are not required")
+                in_e2e_go = False
             continue
         hunk = HUNK.match(raw)
         if hunk:
