@@ -2100,6 +2100,14 @@ def test_missing_patch_for_added_e2e_file_cannot_pass(monkeypatch):
     assert "/test-e2e <label-filter>" in check["summary"]
 
 
+def test_missing_patch_for_a_parked_file_does_not_stop_the_gate(monkeypatch):
+    big = "e2e/prerelease/customerflows/on-demand-vms/big_test.go"
+    monkeypatch.setattr(gate, "gh_api", review_api(files=[{"filename": big, "additions": 1}]))
+    monkeypatch.setenv("INPUT_PARKED_PATHS", "e2e/prerelease/customerflows/on-demand-vms/**")
+    check = gate.collect_review(review_event(), "o/r", "tok", "loft-bot", "qa-review")["checks"][1]
+    assert check["conclusion"] == "success" and "adds no e2e spec" in check["title"]
+
+
 def test_reconciliation_ignores_other_provisional_openers(monkeypatch):
     monkeypatch.setattr(gate, "gh_api", review_api(files=NEW_SPEC))
     decision = gate.collect_review(review_event(), "o/r", "tok", "loft-bot", "qa-review")
