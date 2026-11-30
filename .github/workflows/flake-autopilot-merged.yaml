@@ -1,0 +1,60 @@
+---
+name: Flake autopilot merged
+
+# A reusable workflow: the caller keeps the `pull_request: closed` trigger and passes the merged PR.
+on:
+  workflow_call:
+    inputs:
+      pr-number:
+        description: "The merged pull request"
+        required: true
+        type: string
+      base-ref:
+        description: "Branch the pull request merged into; the ticket move reads the scripts' settings from it"
+        required: true
+        type: string
+    secrets:
+      qa-bot-client-id:
+        description: "Linear OAuth client id of the QA bot; without it the move runs dry"
+        required: false
+      qa-bot-client-secret:
+        description: "Linear OAuth client secret of the QA bot"
+        required: false
+
+concurrency:
+  group: flake-autopilot-merged-${{ inputs.pr-number }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  ticket:
+    name: "Move the ticket of PR #${{ inputs.pr-number }}"
+    if: github.repository_owner == 'loft-sh' && github.event.pull_request.merged == true && startsWith(github.event.pull_request.head.ref, 'flake-fixer/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.base-ref }}
+          persist-credentials: false
+
+      - uses: loft-sh/github-actions/.github/actions/flake-autopilot@flake-autopilot/v1 # zizmor: ignore[unpinned-uses]
+
+      - name: Move the ticket to Ready for Release and say why
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_BOT_CLIENT_ID: ${{ secrets.qa-bot-client-id }}
+          QA_BOT_CLIENT_SECRET: ${{ secrets.qa-bot-client-secret }}
+          DRY_RUN: ${{ secrets.qa-bot-client-secret == '' }}
+          PR_NUMBER: ${{ inputs.pr-number }}
+          WORK_DIR: ${{ runner.temp }}/flake-autopilot
+        run: |
+          mkdir -p "$WORK_DIR"
+          args=()
+          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          python3 "$AUTOPILOT/scripts/linear_ticket.py" --repo "$GITHUB_REPOSITORY" --merged-pr "$PR_NUMBER" --out "$WORK_DIR/merged.json" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY" "${args[@]}"

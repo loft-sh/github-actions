@@ -1,0 +1,154 @@
+diff --git a/e2e/test_features/deletion/deletion.go b/e2e/test_features/deletion/deletion.go
+index 63feac269e6..8e8132d6edd 100644
+--- a/e2e/test_features/deletion/deletion.go
++++ b/e2e/test_features/deletion/deletion.go
+@@ -136,8 +136,13 @@ deletion:
+ 					}
+ 					Expect(err).NotTo(HaveOccurred())
+ 
+-					_, err = virtualclusterinstance.Delete(projectNamespace, instance.Name)(ctx)
+-					Expect(err).NotTo(HaveOccurred())
++					Eventually(func(g Gomega) {
++						_, err := virtualclusterinstance.Delete(projectNamespace, instance.Name)(ctx)
++						g.Expect(err).NotTo(HaveOccurred())
++					}).
++						WithPolling(e2econstants.PollingInterval).
++						WithTimeout(e2econstants.PollingTimeoutShort).
++						Should(Succeed())
+ 				})
+ 
+ 				return ctx
+@@ -157,11 +162,11 @@ deletion:
+ 			})
+ 
+ 			It("should block deletion when non-deletable annotation is set", func(ctx context.Context) context.Context {
+-				ctx, err = virtualclusterinstance.Patch(
++				err = setup.RetryOnConflict(ctx, virtualclusterinstance.Patch(
+ 					instance.Name,
+ 					projectNamespace,
+ 					virtualclusterinstance.AddAnnotation(loftconstants.LoftNonDeletableAnnotation, "true"),
+-				)(ctx)
++				))
+ 				Expect(err).NotTo(HaveOccurred())
+ 
+ 				Eventually(func(g Gomega) {
+@@ -192,7 +197,7 @@ deletion:
+ 			})
+ 
+ 			It("should block deletion when deletion.prevent is enabled", func(ctx context.Context) context.Context {
+-				ctx, err = virtualclusterinstance.Patch(
++				err = setup.RetryOnConflict(ctx, virtualclusterinstance.Patch(
+ 					instance.Name,
+ 					projectNamespace,
+ 					virtualclusterinstance.WithVClusterValues(`
+@@ -201,7 +206,7 @@ deletion:
+   auto:
+     afterInactivity: 1h
+ `),
+-				)(ctx)
++				))
+ 				Expect(err).NotTo(HaveOccurred())
+ 
+ 				Eventually(func(g Gomega) {
+@@ -226,7 +231,7 @@ deletion:
+ 			})
+ 
+ 			It("should allow deletion after removing all prevention", func(ctx context.Context) context.Context {
+-				ctx, err = virtualclusterinstance.Patch(
++				err = setup.RetryOnConflict(ctx, virtualclusterinstance.Patch(
+ 					instance.Name,
+ 					projectNamespace,
+ 					virtualclusterinstance.RemoveAnnotation(loftconstants.LoftNonDeletableAnnotation),
+@@ -235,7 +240,7 @@ deletion:
+   auto:
+     afterInactivity: 1h
+ `),
+-				)(ctx)
++				))
+ 				Expect(err).NotTo(HaveOccurred())
+ 
+ 				Eventually(func(g Gomega) {
+diff --git a/e2e/test_management_v1/test_team_permissions.go b/e2e/test_management_v1/test_team_permissions.go
+index 2f377bf9d6b..8abfefe0883 100644
+--- a/e2e/test_management_v1/test_team_permissions.go
++++ b/e2e/test_management_v1/test_team_permissions.go
+@@ -125,18 +125,6 @@ var _ = Describe("teams.management.loft.sh/v1",
+ 
+ 					It("returns the same permissions with ?uncached param", labels.Nightly, func(ctx context.Context) {
+ 						Eventually(func(g Gomega) {
+-							permissions := &managementv1.UserPermissions{}
+-							g.Expect(
+-								managementKubeClient.Loft().ManagementV1().RESTClient().
+-									Get().
+-									Resource("users").
+-									SubResource("permissions").
+-									Name(tc.username).
+-									VersionedParams(&metav1.GetOptions{}, scheme.ParameterCodec).
+-									Do(ctx).
+-									Into(permissions),
+-							).Should(Succeed())
+-
+ 							permissionsEndpointParams := []string{
+ 								"teams",
+ 								"projects",
+@@ -146,6 +134,18 @@ var _ = Describe("teams.management.loft.sh/v1",
+ 							}
+ 
+ 							for _, param := range permissionsEndpointParams {
++								permissions := &managementv1.UserPermissions{}
++								g.Expect(
++									managementKubeClient.Loft().ManagementV1().RESTClient().
++										Get().
++										Resource("users").
++										SubResource("permissions").
++										Name(tc.username).
++										VersionedParams(&metav1.GetOptions{}, scheme.ParameterCodec).
++										Do(ctx).
++										Into(permissions),
++								).Should(Succeed())
++
+ 								permissions2 := &managementv1.UserPermissions{}
+ 								g.Expect(
+ 									managementKubeClient.Loft().ManagementV1().RESTClient().
+diff --git a/e2e/test_management_v1/test_users_permissions.go b/e2e/test_management_v1/test_users_permissions.go
+index a714f51c1d0..cdb1326b6fe 100644
+--- a/e2e/test_management_v1/test_users_permissions.go
++++ b/e2e/test_management_v1/test_users_permissions.go
+@@ -111,18 +111,6 @@ var _ = Describe("users.management.loft.sh/v1",
+ 
+ 					It("returns the same permissions with ?uncached param", labels.Nightly, func(ctx context.Context) {
+ 						Eventually(func(g Gomega) {
+-							permissions := &managementv1.UserPermissions{}
+-							g.Expect(
+-								managementKubeClient.Loft().ManagementV1().RESTClient().
+-									Get().
+-									Resource("users").
+-									SubResource("permissions").
+-									Name(tc.username).
+-									VersionedParams(&metav1.GetOptions{}, scheme.ParameterCodec).
+-									Do(ctx).
+-									Into(permissions),
+-							).Should(Succeed())
+-
+ 							permissionsEndpointParams := []string{
+ 								"teams",
+ 								"projects",
+@@ -132,6 +120,18 @@ var _ = Describe("users.management.loft.sh/v1",
+ 							}
+ 
+ 							for _, param := range permissionsEndpointParams {
++								permissions := &managementv1.UserPermissions{}
++								g.Expect(
++									managementKubeClient.Loft().ManagementV1().RESTClient().
++										Get().
++										Resource("users").
++										SubResource("permissions").
++										Name(tc.username).
++										VersionedParams(&metav1.GetOptions{}, scheme.ParameterCodec).
++										Do(ctx).
++										Into(permissions),
++								).Should(Succeed())
++
+ 								permissions2 := &managementv1.UserPermissions{}
+ 								g.Expect(
+ 									managementKubeClient.Loft().ManagementV1().RESTClient().

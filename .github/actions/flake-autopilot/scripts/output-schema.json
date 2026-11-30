@@ -1,0 +1,103 @@
+{
+  "type": "object",
+  "required": [
+    "classification",
+    "action_taken",
+    "escalated",
+    "reason"
+  ],
+  "properties": {
+    "classification": {
+      "type": "string",
+      "enum": [
+        "flaky",
+        "bug",
+        "unclear",
+        "infra"
+      ]
+    },
+    "action_taken": {
+      "type": "string",
+      "enum": [
+        "pr",
+        "ticket",
+        "none"
+      ]
+    },
+    "escalated": {
+      "type": "boolean"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "root_cause": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "pr_url": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ticket_url": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "fixed_by": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Rule 1 only: the URL of the open pull request, or the SHA of the merged commit, that already covers the cause. Empty otherwise."
+    },
+    "owner_team": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "confidence": {
+      "type": "string",
+      "enum": [
+        "verified",
+        "guess"
+      ]
+    },
+    "unsure": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "One or two plain sentences on what the fixer is not sure about or could not do, and what would settle it. Posted in the Slack thread or on the ticket. Empty when it is sure."
+    },
+    "differs_from_ticket": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Ticket runs only: one plain sentence on how this run's failure differs from the failure the ticket describes, naming both. Posted on the ticket. Empty when it is the same failure or the run has no ticket."
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "second_opinion": {
+      "type": "string",
+      "enum": [
+        "agree",
+        "revise",
+        "flaky",
+        "infra",
+        "already-handled",
+        "none"
+      ]
+    }
+  }
+}

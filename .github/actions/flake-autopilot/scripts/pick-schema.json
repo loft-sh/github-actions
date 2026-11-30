@@ -1,0 +1,23 @@
+{
+  "type": "object",
+  "required": [
+    "spec",
+    "confidence",
+    "reason"
+  ],
+  "properties": {
+    "spec": {
+      "type": "string"
+    },
+    "confidence": {
+      "type": "string",
+      "enum": [
+        "verified",
+        "guess"
+      ]
+    },
+    "reason": {
+      "type": "string"
+    }
+  }
+}

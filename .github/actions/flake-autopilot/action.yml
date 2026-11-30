@@ -1,0 +1,9 @@
+name: Flake autopilot
+description: The flake autopilot scripts. Sets AUTOPILOT to their directory for the steps of the job after it.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      run: echo "AUTOPILOT=$ACTION_PATH" >> "$GITHUB_ENV" # zizmor: ignore[github-env]

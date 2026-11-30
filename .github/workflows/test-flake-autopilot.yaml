@@ -1,0 +1,63 @@
+name: Test flake-autopilot
+
+on:
+  pull_request:
+    paths:
+      - '.github/actions/flake-autopilot/**'
+      - '.github/workflows/flake-autopilot.yaml'
+      - '.github/workflows/flake-autopilot-verify.yaml'
+      - '.github/workflows/flake-autopilot-merged.yaml'
+      - '.github/workflows/flake-autopilot-refresh.yaml'
+      - '.github/workflows/test-flake-autopilot.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bats:
+    name: Run bats tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: bats-core/bats-action@77d6fb60505b4d0d1d73e48bd035b55074bbfb43 # 4.0.0
+        with:
+          support-install: false
+          assert-install: false
+          detik-install: false
+          file-install: false
+      - name: Run the fetch-report tests
+        run: bats .github/actions/flake-autopilot/test/*.bats
+
+  pytest:
+    name: Run the script tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pytest
+        run: python3 -m pip install --quiet --disable-pip-version-check pytest
+      - name: Run the script tests
+        run: python3 -m pytest .github/actions/flake-autopilot/test/ -q
+
+  smoke:
+    name: Call the autopilot workflow (every job skips on a pull request)
+    uses: ./.github/workflows/flake-autopilot.yaml
+    permissions:
+      id-token: write
+      contents: read
+      actions: write
+      pull-requests: write
+    with:
+      anthropic-federation-rule-id: fdrl_smoke
+      anthropic-service-account-id: svac_smoke
+      anthropic-organization-id: org_smoke
+      anthropic-workspace-id: wrkspc_smoke
+      vault-id: vlt_smoke
+      github-app-id: "0"
+      github-app-installation-id: "0"
+    secrets:
+      qa-gh-app-private-key: ${{ secrets.GITHUB_TOKEN }}

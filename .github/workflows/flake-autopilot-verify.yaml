@@ -1,0 +1,378 @@
+---
+# After the flake fixer opened a draft PR: run the whole feature three times at the PR head, wait for the PR's own
+# checks, then hand the PR to Eng-QA. When a run or a check fails, the agent revises its fix on the same branch and
+# this workflow runs again, at most three rounds. Started by the autopilot and by itself; main only, like it.
+# A reusable workflow: the caller keeps the `workflow_dispatch` trigger, named flake-autopilot-verify.yaml, and passes its repository's settings.
+name: Flake autopilot verify
+
+on:
+  workflow_call:
+    inputs:
+      pr-number:
+        description: "Draft PR on a flake-fixer/ branch"
+        required: true
+        type: string
+      ginkgo-label:
+        description: "Ginkgo label filter of the feature the fix belongs to; every spec of it runs"
+        required: true
+        type: string
+      round:
+        description: "1 on the first verification, +1 after each revision"
+        required: false
+        type: number
+        default: 1
+      nightly-workflow:
+        description: "Name of the nightly e2e workflow whose failed runs are processed"
+        required: false
+        default: "E2E Ginkgo nightly tests"
+        type: string
+      nightly-workflow-file:
+        description: "File name of that workflow"
+        required: false
+        default: "e2e-ginkgo-nightly.yaml"
+        type: string
+      report-artifact:
+        description: "Name of the Ginkgo report artifact the nightly uploads"
+        required: false
+        default: "ginkgo-report"
+        type: string
+      e2e-workflow:
+        description: "File name of the e2e workflow the reruns and the verification dispatch"
+        required: false
+        default: "e2e-ginkgo.yaml"
+        type: string
+      e2e-optional-inputs:
+        description: "Dispatch inputs that e2e workflow takes beyond ginkgo-label, ginkgo-focus, head-sha and concurrency-key; run-label is required for a rerun"
+        required: false
+        default: "ginkgo-repeat,use-license-server,arch,compose-with-pr,run-label"
+        type: string
+      ignored-labels:
+        description: "Comma-separated labels that never decide a group, on top of the built-in ones"
+        required: false
+        default: ""
+        type: string
+      ignored-label-prefixes:
+        description: "Comma-separated label prefixes (such as `cluster:`) that never decide a group"
+        required: false
+        default: ""
+        type: string
+      lint:
+        description: "Path of the flake lint script in the repository"
+        required: false
+        default: "hack/flake-lint.sh"
+        type: string
+      reviewers:
+        description: "Comma-separated GitHub logins asked for the review when the team request fails"
+        required: false
+        default: ""
+        type: string
+      slack-channel:
+        description: "Slack channel the nightly's alert lands in"
+        required: false
+        default: ""
+        type: string
+      slack-qa-group:
+        description: "Slack user group of the QA team"
+        required: false
+        default: ""
+        type: string
+      anthropic-federation-rule-id:
+        description: "Workload identity federation rule that signs the repository into the agents' workspace"
+        required: true
+        type: string
+      anthropic-service-account-id:
+        description: "Service account of that rule"
+        required: true
+        type: string
+      anthropic-organization-id:
+        description: "Anthropic organization of the workspace"
+        required: true
+        type: string
+      anthropic-workspace-id:
+        description: "Workspace the agents are deployed in"
+        required: true
+        type: string
+      vault-id:
+        description: "Vault that holds this repository's GitHub MCP credential"
+        required: true
+        type: string
+      github-app-id:
+        description: "GitHub App the agent writes with"
+        required: true
+        type: string
+      github-app-installation-id:
+        description: "Installation of that App on this repository"
+        required: true
+        type: string
+    secrets:
+      qa-gh-app-private-key:
+        description: "Private key of the GitHub App"
+        required: true
+      qa-bot-client-id:
+        description: "Linear OAuth client id of the QA bot; without it the Linear steps run dry"
+        required: false
+      qa-bot-client-secret:
+        description: "Linear OAuth client secret of the QA bot"
+        required: false
+      linear-token:
+        description: "Linear API token for the ticket lookups"
+        required: false
+      slack-bot-token:
+        description: "Slack bot token for the nightly's alert channel"
+        required: false
+
+env:
+  FLAKE_AUTOPILOT_NIGHTLY_WORKFLOW: ${{ inputs.nightly-workflow }}
+  FLAKE_AUTOPILOT_NIGHTLY_WORKFLOW_FILE: ${{ inputs.nightly-workflow-file }}
+  FLAKE_AUTOPILOT_REPORT_ARTIFACT: ${{ inputs.report-artifact }}
+  FLAKE_AUTOPILOT_E2E_WORKFLOW: ${{ inputs.e2e-workflow }}
+  FLAKE_AUTOPILOT_E2E_OPTIONAL_INPUTS: ${{ inputs.e2e-optional-inputs }}
+  FLAKE_AUTOPILOT_IGNORED_LABELS: ${{ inputs.ignored-labels }}
+  FLAKE_AUTOPILOT_IGNORED_LABEL_PREFIXES: ${{ inputs.ignored-label-prefixes }}
+  FLAKE_AUTOPILOT_LINT: ${{ inputs.lint }}
+
+concurrency:
+  group: flake-autopilot-verify-${{ inputs.pr-number }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: "Verify PR #${{ inputs.pr-number }}, round ${{ inputs.round }}"
+    if: github.repository_owner == 'loft-sh' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      actions: write
+      checks: read
+      pull-requests: write
+    outputs:
+      verdict: ${{ steps.verify.outputs.verdict }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: loft-sh/github-actions/.github/actions/flake-autopilot@flake-autopilot/v1 # zizmor: ignore[unpinned-uses]
+
+      - name: Lint the diff, run the whole feature three times at the PR head, wait for the PR's checks
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr-number }}
+          ROUND: ${{ inputs.round }}
+          GINKGO_LABEL: ${{ inputs.ginkgo-label }}
+          WORK_DIR: ${{ runner.temp }}/flake-autopilot
+        run: |
+          mkdir -p "$WORK_DIR"
+          python3 "$AUTOPILOT/scripts/verify_fix.py" --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER" --round "$ROUND" --filter "$GINKGO_LABEL" --runs 3 --wait-min 150 --out "$WORK_DIR/verify.json" --summary "$GITHUB_STEP_SUMMARY" --github-output "$GITHUB_OUTPUT"
+
+      # The default token cannot mark a PR ready or ask a team for a review; the QA app can: the same app the fix job
+      # pushes the branch and opens the PR with. Marking a PR ready needs contents: write next to pull_requests: write.
+      # Its token lives an hour, so it is minted only now, once the PR is ready, and the request follows at once.
+      # Without it the named fallback is used.
+      - name: Mint the QA app token for the review request
+        id: app
+        if: ${{ !cancelled() && steps.verify.outputs.verdict == 'ready' }}
+        continue-on-error: true
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: ${{ inputs.github-app-id }}
+          private-key: ${{ secrets.qa-gh-app-private-key }}
+          permission-pull-requests: write
+          permission-contents: write
+
+      - name: Mark the PR ready and ask Eng-QA for the review
+        id: handover
+        if: ${{ !cancelled() && steps.verify.outputs.verdict == 'ready' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEW_TOKEN: ${{ steps.app.outputs.token }}
+          REVIEWERS: ${{ inputs.reviewers }}
+          PR_NUMBER: ${{ inputs.pr-number }}
+          WORK_DIR: ${{ runner.temp }}/flake-autopilot
+        run: python3 "$AUTOPILOT/scripts/verify_fix.py" --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER" --hand-over --team eng-qa --reviewers "$REVIEWERS" --out "$WORK_DIR/verify.json"
+
+      - name: Reply in the nightly's Slack thread
+        if: ${{ !cancelled() && steps.handover.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SLACK_BOT_TOKEN: ${{ secrets.slack-bot-token }}
+          SLACK_CHANNEL: ${{ inputs.slack-channel }}
+          SLACK_QA_GROUP: ${{ inputs.slack-qa-group }}
+          QA_BOT_CLIENT_ID: ${{ secrets.qa-bot-client-id }}
+          QA_BOT_CLIENT_SECRET: ${{ secrets.qa-bot-client-secret }}
+          LINEAR_DRY_RUN: ${{ secrets.qa-bot-client-secret == '' }}
+          PR_NUMBER: ${{ inputs.pr-number }}
+          GINKGO_LABEL: ${{ inputs.ginkgo-label }}
+          WORK_DIR: ${{ runner.temp }}/flake-autopilot
+        run: python3 "$AUTOPILOT/scripts/slack_thread.py" --mode handover --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER" --label "$GINKGO_LABEL" --verify "$WORK_DIR/verify.json" --out "$WORK_DIR/slack.json" --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Say in the nightly's Slack thread that a person is needed
+        if: ${{ !cancelled() && steps.verify.outputs.needs-person == 'true' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SLACK_BOT_TOKEN: ${{ secrets.slack-bot-token }}
+          SLACK_CHANNEL: ${{ inputs.slack-channel }}
+          SLACK_QA_GROUP: ${{ inputs.slack-qa-group }}
+          QA_BOT_CLIENT_ID: ${{ secrets.qa-bot-client-id }}
+          QA_BOT_CLIENT_SECRET: ${{ secrets.qa-bot-client-secret }}
+          LINEAR_DRY_RUN: ${{ secrets.qa-bot-client-secret == '' }}
+          PR_NUMBER: ${{ inputs.pr-number }}
+          GINKGO_LABEL: ${{ inputs.ginkgo-label }}
+          WORK_DIR: ${{ runner.temp }}/flake-autopilot
+        run: python3 "$AUTOPILOT/scripts/slack_thread.py" --mode needs-person --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER" --label "$GINKGO_LABEL" --verify "$WORK_DIR/verify.json" --out "$WORK_DIR/slack.json" --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the verification result
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: flake-autopilot-verify-${{ inputs.pr-number }}-r${{ inputs.round }}
+          path: |
+            ${{ runner.temp }}/flake-autopilot/verify.json
+            ${{ runner.temp }}/flake-autopilot/slack.json
+          if-no-files-found: ignore
+          retention-days: 14
+          overwrite: true
+
+  # The same agent, session and sign-in as the fix job of flake-autopilot.yaml, with the failed verification as input.
+  revise:
+    name: "Revise PR #${{ inputs.pr-number }} after round ${{ inputs.round }}"
+    needs: verify
+    if: ${{ !cancelled() && needs.verify.outputs.verdict == 'failed' && fromJSON(inputs.round) < 3 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      id-token: write
+      contents: read
+      actions: write
+      pull-requests: write
+    env:
+      ANTHROPIC_FEDERATION_RULE_ID: ${{ inputs.anthropic-federation-rule-id }}
+      ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ inputs.anthropic-service-account-id }}
+      ANTHROPIC_ORGANIZATION_ID: ${{ inputs.anthropic-organization-id }}
+      ANTHROPIC_WORKSPACE_ID: ${{ inputs.anthropic-workspace-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: loft-sh/github-actions/.github/actions/flake-autopilot@flake-autopilot/v1 # zizmor: ignore[unpinned-uses]
+
+      - name: Fetch the verification result
+        id: fetch
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: flake-autopilot-verify-${{ inputs.pr-number }}-r${{ inputs.round }}
+          path: ${{ runner.temp }}/flake-autopilot
+
+      - name: Look up the tickets in every team and state and the earlier bot PRs for the PR's specs
+        continue-on-error: true
+        timeout-minutes: 4
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_BOT_CLIENT_ID: ${{ secrets.qa-bot-client-id }}
+          QA_BOT_CLIENT_SECRET: ${{ secrets.qa-bot-client-secret }}
+          LINEAR_TOKEN: ${{ secrets.linear-token }}
+          WORK_DIR: ${{ runner.temp }}/flake-autopilot
+        run: python3 "$AUTOPILOT/scripts/known_issues.py" --repo "$GITHUB_REPOSITORY" --verify "$WORK_DIR/verify.json" --out "$WORK_DIR/known.json" --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Build the agent input with the job log lines of each failed spec
+        id: input
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORK_DIR: ${{ runner.temp }}/flake-autopilot
+        run: python3 "$AUTOPILOT/scripts/revise_input.py" --verify "$WORK_DIR/verify.json" --known "$WORK_DIR/known.json" --out "$WORK_DIR/agent-input.json" --github-output "$GITHUB_OUTPUT"
+
+      - name: Keep a fresh identity token for the QA Team workspace
+        env:
+          TOKEN_FILE: ${{ runner.temp }}/anthropic-identity-token
+        run: | # zizmor: ignore[github-env]
+          ONCE=true bash "$AUTOPILOT/refresh-token.sh"
+          nohup bash "$AUTOPILOT/refresh-token.sh" >"$RUNNER_TEMP/identity-token-refresh.log" 2>&1 &
+          echo "ANTHROPIC_IDENTITY_TOKEN_FILE=$TOKEN_FILE" >>"$GITHUB_ENV"
+
+      - name: Run the flake fixer agent on its own PR
+        id: agent
+        uses: loft-sh/github-actions/.github/actions/ai-step@ai-step/v1 # zizmor: ignore[unpinned-uses]
+        with:
+          provider: anthropic
+          agent: qa-team-flake-fixer
+          vault-id: ${{ inputs.vault-id }}
+          github-app-id: ${{ inputs.github-app-id }}
+          github-app-installation-id: ${{ inputs.github-app-installation-id }}
+          github-app-private-key: ${{ secrets.qa-gh-app-private-key }} # zizmor: ignore[secrets-outside-env]
+          github-app-repository: ${{ github.repository }}
+          session-timeout-seconds: "2700"
+          log-output: "false"
+          prompt: ${{ steps.input.outputs.prompt }}
+          input-file: ${{ steps.input.outputs.input-file }}
+          input-file-mode: both
+          output-schema: ${{ steps.input.outputs.schema }}
+
+      - name: Stop the identity token refresh loop and show its log
+        if: always()
+        env:
+          TOKEN_FILE: ${{ runner.temp }}/anthropic-identity-token
+        run: |
+          if [[ -f "$TOKEN_FILE.pid" ]]; then
+            kill "$(cat "$TOKEN_FILE.pid")" 2>/dev/null || true
+          fi
+          rm -f "$TOKEN_FILE" "$TOKEN_FILE.tmp" "$TOKEN_FILE.pid"
+          grep -v "^::add-mask::" "$RUNNER_TEMP/identity-token-refresh.log" 2>/dev/null || true
+
+      - name: Record the answer
+        id: record
+        if: ${{ !cancelled() && steps.agent.conclusion != 'skipped' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GROUP_LABEL: "PR #${{ inputs.pr-number }} revision ${{ inputs.round }}"
+          AGENT_CONCLUSION: ${{ steps.agent.outputs.conclusion }}
+          AGENT_REASON: ${{ steps.agent.outputs.reason }}
+          AGENT_RESULT_FILE: ${{ steps.agent.outputs.result-file }}
+          WORK_DIR: ${{ runner.temp }}/flake-autopilot
+        run: python3 "$AUTOPILOT/scripts/agent_result.py" --group-label "$GROUP_LABEL" --conclusion "$AGENT_CONCLUSION" --reason "$AGENT_REASON" --result-file "$AGENT_RESULT_FILE" --save "$WORK_DIR/agent-result.json" --summary "$GITHUB_STEP_SUMMARY" --github-output "$GITHUB_OUTPUT"
+
+      # A revision is a new commit on the PR branch: the branch is the fact, the answer only a note. This runs whenever
+      # the verification result is at hand, so a failed input or agent step still ends in a comment that a person is needed.
+      - name: Verify the revision, or say that a person is needed
+        id: next
+        if: ${{ !cancelled() && steps.fetch.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr-number }}
+          WORK_DIR: ${{ runner.temp }}/flake-autopilot
+        run: python3 "$AUTOPILOT/scripts/verify_fix.py" --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER" --next-round --max-rounds 3 --out "$WORK_DIR/verify.json" --agent-result "$WORK_DIR/agent-result.json" --github-output "$GITHUB_OUTPUT"
+
+      - name: Say in the nightly's Slack thread that a person is needed
+        if: ${{ !cancelled() && steps.next.outputs.needs-person == 'true' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SLACK_BOT_TOKEN: ${{ secrets.slack-bot-token }}
+          SLACK_CHANNEL: ${{ inputs.slack-channel }}
+          SLACK_QA_GROUP: ${{ inputs.slack-qa-group }}
+          QA_BOT_CLIENT_ID: ${{ secrets.qa-bot-client-id }}
+          QA_BOT_CLIENT_SECRET: ${{ secrets.qa-bot-client-secret }}
+          LINEAR_DRY_RUN: ${{ secrets.qa-bot-client-secret == '' }}
+          PR_NUMBER: ${{ inputs.pr-number }}
+          GINKGO_LABEL: ${{ inputs.ginkgo-label }}
+          WORK_DIR: ${{ runner.temp }}/flake-autopilot
+        run: python3 "$AUTOPILOT/scripts/slack_thread.py" --mode needs-person --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER" --label "$GINKGO_LABEL" --verify "$WORK_DIR/verify.json" --out "$WORK_DIR/slack.json" --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the agent input and answer
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: flake-autopilot-revise-${{ inputs.pr-number }}-r${{ inputs.round }}
+          path: |
+            ${{ runner.temp }}/flake-autopilot/agent-input.json
+            ${{ runner.temp }}/flake-autopilot/agent-result.json
+          if-no-files-found: ignore
+          retention-days: 14
+          overwrite: true
