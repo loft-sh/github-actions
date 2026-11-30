@@ -54,7 +54,7 @@ MARKER = re.compile(
     r"<!--\s*qa-review\s+verdict=(?P<verdict>[a-z_]+)\s+classes=(?P<classes>\S*)"
     r"\s+head=(?P<head>[0-9a-f]{40})\s+base=(?P<base>\S+)\s*-->"
 )
-RUN_BASE = re.compile(r"\bonto (\S+)")  # the e2e run title names the base its merge commit used
+RUN_BASE = re.compile(r"\bonto (\S+)$")  # the e2e run title ends with the base the run tested against
 CONCLUSION = {"block": "failure", "pass": "success", "needs_human": "action_required",
               "not_run": "action_required"}
 CLASS_WORDS = {"a": "need a test", "b": "weak test", "c": "no test", "d": "product gap"}
@@ -801,13 +801,15 @@ def run_pr_number(run, repo, token):
     return None
 
 
-def run_base(run):
-    """The base a PR-triggered e2e run merged the head with, from its title (`onto <ref>`);
-    a dispatch run checks out the head alone, so its report holds for any base."""
-    if run.get("event") != "pull_request":
-        return None
+def run_base(run, base_bound=()):
+    """The base an e2e run tested against, from its title (`onto <ref>`). A PR-triggered run
+    must name it, and so must a dispatch of a `base_bound` workflow file (its suite depends on
+    the base). Any other dispatch checked out the head alone: its report holds for any base."""
     named = RUN_BASE.search(run.get("display_title") or "")
-    return named.group(1) if named else ""
+    if named:
+        return named.group(1)
+    file = os.path.basename((run.get("path") or "").split("@")[0])
+    return "" if run.get("event") == "pull_request" or file in base_bound else None
 
 
 def run_target(run, repo, token):
@@ -844,7 +846,7 @@ def parse_workflows(text):
     return {name.strip() for name in (text or "").split(",") if name.strip()}
 
 
-def e2e_runs(run, repo, head, pr_number, base_ref, workflows, token):
+def e2e_runs(run, repo, head, pr_number, base_ref, workflows, token, base_bound=()):
     """Every finished run of the e2e workflows that tested `head`, `run` included: one PR can
     need several runs (label filters, a second e2e workflow) before each new spec has run.
     `workflows` (names) are the caller's `workflow_run` list; empty: the workflow of `run`.
@@ -864,7 +866,7 @@ def e2e_runs(run, repo, head, pr_number, base_ref, workflows, token):
     runs = {r["id"]: r for r in listed
             if r.get("workflow_id") in ids and r.get("conclusion") in ("success", "failure")
             and r.get("event") in ("pull_request", "workflow_dispatch")
-            and tested(r) and run_base(r) in (None, base_ref)}
+            and tested(r) and run_base(r, base_bound) in (None, base_ref)}
     runs[run["id"]] = run
     return list(runs.values())
 
@@ -917,7 +919,7 @@ def ask_person(test_check, head, pr_number, title, detail):
             "request_qa_review": False, "pr_number": pr_number}
 
 
-def collect_ci(event, repo, token, test_check="qa-test-run", trees=None, workflows=None):
+def collect_ci(event, repo, token, test_check="qa-test-run", trees=None, workflows=None, base_bound=()):
     """Fetch the diff and the Ginkgo report(s) for a finished e2e run, then decide."""
     trees = trees or {REPORT_ARTIFACT: ""}
     if "check_run" in event:
@@ -939,7 +941,7 @@ def collect_ci(event, repo, token, test_check="qa-test-run", trees=None, workflo
     current, base_ref = pr["head"]["sha"], pr["base"]["ref"]
     if current != head:
         return {"skip": f"e2e run is for {head[:7]}, PR head is {current[:7]}; superseded"}
-    tested = run_base(run)
+    tested = run_base(run, base_bound)
     if tested == "":
         return {"skip": "the e2e run names no base (its run-name lacks `onto <base-ref>`), so the gate "
                         "cannot tell which base its merge commit used; a run that names it grades the PR"}
@@ -957,7 +959,7 @@ def collect_ci(event, repo, token, test_check="qa-test-run", trees=None, workflo
                                          str(error)))
     if not added:
         return {"skip": "the PR adds no e2e spec"}
-    artifacts = report_artifacts(e2e_runs(run, repo, head, pr_number, base_ref, workflows, token),
+    artifacts = report_artifacts(e2e_runs(run, repo, head, pr_number, base_ref, workflows, token, base_bound),
                                  repo, trees, token)
     reported = [t for t in trees if any(artifact_tree(a["name"], trees) == t for a in artifacts)]
     known = tree_results(repo, head, test_check, token, base_ref) if len(trees) > 1 else {}
@@ -1271,7 +1273,8 @@ def main():
     elif mode == "ci":
         decision = collect_ci(event, repo, token, test_check,
                               parse_trees(os.environ.get("INPUT_REPORT_TREES", DEFAULT_TREES)),
-                              parse_workflows(os.environ.get("INPUT_E2E_WORKFLOWS", "")))
+                              parse_workflows(os.environ.get("INPUT_E2E_WORKFLOWS", "")),
+                              parse_workflows(os.environ.get("INPUT_BASE_BOUND_WORKFLOWS", "")))
     elif mode == "bot":
         decision = decide_pull_request(event, repo, token,
                                        parse_bots(os.environ.get("INPUT_BOT_PRS", DEFAULT_BOTS)),
