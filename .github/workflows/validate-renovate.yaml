@@ -19,6 +19,11 @@ jobs:
       - name: Get changed Renovate config files
         id: changed-files
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        # Push events use git fetch, while checkout deliberately leaves no credentials.
+        env:
+          GIT_CONFIG_COUNT: 1
+          GIT_CONFIG_KEY_0: http.https://github.com/.extraheader
+          GIT_CONFIG_VALUE_0: 'AUTHORIZATION: bearer ${{ github.token }}'
         with:
           filters: |
             renovate:
