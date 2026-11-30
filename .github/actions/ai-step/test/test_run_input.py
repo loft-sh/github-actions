@@ -86,3 +86,123 @@ def test_invalid_utf8_file_keeps_inline_input(run, monkeypatch, tmp_path):
     monkeypatch.setenv("INPUT_INPUT", "inline")
     monkeypatch.setenv("INPUT_INPUT_FILE", str(f))
     assert run.read_input() == "inline\n\n\ufffd\ufffd"
+
+
+# --- input-file-mode mount: the file as bytes to upload ------------------------
+
+
+@pytest.fixture
+def mount_env(monkeypatch):
+    monkeypatch.delenv("INPUT_INPUT_FILE_MODE", raising=False)
+
+
+def test_include_file_false_leaves_the_file_out(run, monkeypatch, tmp_path):
+    f = tmp_path / "in.json"
+    f.write_text("from file")
+    monkeypatch.setenv("INPUT_INPUT", "inline")
+    monkeypatch.setenv("INPUT_INPUT_FILE", str(f))
+    assert run.read_input(include_file=False) == "inline"
+
+
+def test_read_mount_none_without_input_file(run, mount_env):
+    assert run.read_mount() is None
+
+
+def test_read_mount_keeps_bytes_exactly(run, monkeypatch, tmp_path):
+    # the mounted copy is byte for byte what the caller wrote, invalid
+    # UTF-8 included; only the inline path decodes with replacement
+    raw = b'{"log": "caf\xe9"}\n'
+    f = tmp_path / "agent-input.json"
+    f.write_bytes(raw)
+    monkeypatch.setenv("INPUT_INPUT_FILE", str(f))
+    m = run.read_mount()
+    assert m.data == raw
+    assert m.name == "agent-input.json"
+    assert m.media_type == "application/json"
+    assert m.path == "/mnt/session/uploads/agent-input.json"
+
+
+@pytest.mark.parametrize("name,media", [
+    ("notes.md", "text/markdown"), ("rows.CSV", "text/csv"),
+    ("cfg.yml", "application/yaml"), ("run.log", "text/plain"),
+    ("noext", "text/plain"),
+])
+def test_read_mount_media_type_follows_the_suffix(run, monkeypatch, tmp_path, name, media):
+    f = tmp_path / name
+    f.write_text("x")
+    monkeypatch.setenv("INPUT_INPUT_FILE", str(f))
+    assert run.read_mount().media_type == media
+
+
+@pytest.mark.parametrize("path,want", [
+    ("/tmp/w/agent-input.json", "agent-input.json"),
+    ("C:\\runner\\temp\\in put.json", "in_put.json"),
+    ("/tmp/.hidden.json", "hidden.json"),
+    ("/tmp/--flag.json", "flag.json"),
+    ("/tmp/a'b;$(rm).json", "a_b_rm_.json"),
+    ("/tmp/...", "input"),
+])
+def test_mount_name_is_a_safe_suffix(run, path, want):
+    assert run.mount_name(path) == want
+
+
+def test_mount_name_is_capped(run):
+    assert len(run.mount_name("/x/" + "a" * 300 + ".json")) == 96
+
+
+def test_read_mount_missing_file_fails_soft(run, monkeypatch, tmp_path):
+    monkeypatch.setenv("INPUT_INPUT_FILE", str(tmp_path / "absent.json"))
+    with pytest.raises(SystemExit) as exc:
+        run.read_mount()
+    assert exc.value.code == 0
+    assert "reason=input-file could not be read" in run.github_output.read_text()
+
+
+def test_read_mount_empty_file_fails_soft(run, monkeypatch, tmp_path):
+    f = tmp_path / "empty.json"
+    f.write_bytes(b"")
+    monkeypatch.setenv("INPUT_INPUT_FILE", str(f))
+    with pytest.raises(SystemExit):
+        run.read_mount()
+    assert "reason=input-file is empty" in run.github_output.read_text()
+
+
+def test_read_mount_over_cap_fails_soft(run, monkeypatch, tmp_path):
+    monkeypatch.setattr(run, "MOUNT_MAX_BYTES", 8)
+    f = tmp_path / "big.json"
+    f.write_bytes(b"x" * 9)
+    monkeypatch.setenv("INPUT_INPUT_FILE", str(f))
+    with pytest.raises(SystemExit):
+        run.read_mount()
+    out = run.github_output.read_text()
+    assert "conclusion=failed" in out
+    assert "8-byte mount cap" in out
+
+
+def test_read_mount_at_cap_is_accepted(run, monkeypatch, tmp_path):
+    monkeypatch.setattr(run, "MOUNT_MAX_BYTES", 8)
+    f = tmp_path / "edge.json"
+    f.write_bytes(b"x" * 8)
+    monkeypatch.setenv("INPUT_INPUT_FILE", str(f))
+    assert run.read_mount().data == b"x" * 8
+
+
+@pytest.mark.parametrize("value,want", [("", "inline"), ("  ", "inline"),
+                                        ("inline", "inline"), ("mount", "mount"),
+                                        ("both", "both")])
+def test_input_file_mode_values(run, monkeypatch, value, want):
+    monkeypatch.setenv("INPUT_INPUT_FILE_MODE", value)
+    assert run.input_file_mode() == want
+
+
+def test_input_file_mode_unknown_fails_soft(run, monkeypatch):
+    monkeypatch.setenv("INPUT_INPUT_FILE_MODE", "Mount")
+    with pytest.raises(SystemExit):
+        run.input_file_mode()
+    assert "reason=invalid input-file-mode 'Mount'" in run.github_output.read_text()
+
+
+@pytest.mark.parametrize("timeout,want", [(1, 3601), (2700, 6300),
+                                          (10 ** 9, 7776000)])
+def test_mount_expiry_is_the_timeout_plus_an_hour_within_bounds(run, timeout, want):
+    assert run.mount_expiry(timeout) == want

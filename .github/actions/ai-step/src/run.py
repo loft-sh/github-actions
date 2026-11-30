@@ -18,7 +18,10 @@ Env in:
   INPUT_OUTPUT_SCHEMA     JSON Schema string
   INPUT_INPUT             optional data appended to the prompt
   INPUT_INPUT_FILE        optional file appended after INPUT_INPUT
-  INPUT_MAX_TOKENS        output token limit, anthropic single mode (default 4096)
+  INPUT_INPUT_FILE_MODE   inline (default) | mount | both: mount uploads
+                          INPUT_INPUT_FILE and mounts it in the session
+                          (session mode only)
+  INPUT_MAX_TOKENS       output token limit, anthropic single mode (default 4096)
   INPUT_ANTHROPIC_API_KEY required when provider=anthropic (single mode)
   INPUT_OPENAI_API_KEY    required when provider=openai
   INPUT_AGENT             deployed agent name (session mode)
@@ -38,10 +41,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import tempfile
 import time
 from datetime import datetime, timezone
+from typing import NamedTuple
 
 # Managed agents GA beta header, same as pr-review/src/cma.py in
 # loft-sh/ai-agents.
@@ -63,6 +68,38 @@ ANTHROPIC_MAX_TOKENS_CAP = 21333
 # `reason` is a single-line GITHUB_OUTPUT value; keep it short enough to
 # post in a chat message.
 REASON_MAX_LEN = 500
+
+# input-file-mode. `mount` hands the input file to the session as a file
+# instead of message text, so an agent that passes its input to other
+# agents reads one copy instead of retyping it. The Files API transport
+# follows the contract in loft-sh/ai-agents pr-review/src/filetransport.py:
+# bytes from a trusted local file (never a caller-supplied file id), a
+# sanitized name, and a delete on every exit path. Docs:
+# https://platform.claude.com/docs/en/managed-agents/files
+INPUT_FILE_MODES = ("inline", "mount", "both")
+# A file resource always lands under this root; mount_path is a suffix.
+MOUNT_ROOT = "/mnt/session/uploads"
+# Uploads are workspace-visible and not eligible for zero data retention,
+# so the cap stays near the size of a useful input (flake fixer inputs
+# measured 12 to 96 KB, 25 to 29 Nov 2026) rather than the platform's
+# 500 MB per file.
+MOUNT_MAX_BYTES = 16 * 1024 * 1024
+# expires_in_seconds bounds, from the Files API. The expiry is the
+# backstop for an exit no `finally` sees: a cancelled job's runner kills
+# the process, and the upload then expires on its own.
+MOUNT_EXPIRY_MIN_S = 3600
+MOUNT_EXPIRY_MAX_S = 7776000
+MOUNT_MEDIA_TYPES = {
+    ".json": "application/json",
+    ".md": "text/markdown",
+    ".csv": "text/csv",
+    ".yaml": "application/yaml",
+    ".yml": "application/yaml",
+}
+# Same rule as filetransport.sanitize_filename: the name becomes a path
+# suffix in the sandbox, so separators, quotes and spaces all go.
+_UNSAFE_NAME_CHARS = re.compile(r"[^A-Za-z0-9._-]+")
+_MAX_NAME_LEN = 96
 
 
 def enforce_strict(node):
@@ -149,14 +186,15 @@ def fail_soft(msg: str, body: str = "") -> None:
     sys.exit(0)
 
 
-def read_input() -> str:
+def read_input(include_file: bool = True) -> str:
     """Inline input followed by the contents of input-file.
 
     input-file exists because inputs travel as env vars, and a single
-    env var over 128 KiB stops the step from starting at all."""
+    env var over 128 KiB stops the step from starting at all.
+    include_file=False leaves the file out, for input-file-mode mount."""
     parts = [os.environ.get("INPUT_INPUT", "")]
     path = os.environ.get("INPUT_INPUT_FILE", "").strip()
-    if path:
+    if path and include_file:
         try:
             # errors="replace": a stray non-UTF-8 byte becomes U+FFFD,
             # which the model tolerates, instead of a UnicodeDecodeError
@@ -166,6 +204,114 @@ def read_input() -> str:
         except OSError as e:
             fail_soft(f"input-file could not be read: {e}")
     return "\n\n".join(p for p in parts if p)
+
+
+class InputMount(NamedTuple):
+    """input-file as the bytes to upload and the name to mount them under.
+    A NamedTuple, not a dataclass: the tests load this file without
+    registering it in sys.modules, which dataclass needs."""
+
+    data: bytes
+    name: str
+    media_type: str
+
+    @property
+    def path(self) -> str:
+        """Where the agent reads the file in its sandbox."""
+        return f"{MOUNT_ROOT}/{self.name}"
+
+
+def input_file_mode() -> str:
+    """INPUT_INPUT_FILE_MODE; empty means inline. resolve-config.sh skips
+    an unknown value, so this is the second line of defense."""
+    mode = os.environ.get("INPUT_INPUT_FILE_MODE", "").strip() or "inline"
+    if mode not in INPUT_FILE_MODES:
+        fail_soft(f"invalid input-file-mode '{one_line(mode)[:40]}'; valid: "
+                  f"{', '.join(INPUT_FILE_MODES)}")
+    return mode
+
+
+def mount_name(path: str) -> str:
+    """input-file's base name reduced to a safe mount_path suffix. The
+    caller picks the name, so an agent prompt can name a stable path."""
+    base = path.replace("\\", "/").rsplit("/", 1)[-1]
+    safe = _UNSAFE_NAME_CHARS.sub("_", base).lstrip("._-")[:_MAX_NAME_LEN]
+    return safe or "input"
+
+
+def read_mount() -> InputMount | None:
+    """input-file as raw bytes for upload, or None when none is set.
+
+    Bytes, not decoded text: the agent reads exactly what the caller
+    wrote. Fails soft before any API call on a missing, empty or
+    oversized file, so a bad file never leaves an upload behind."""
+    path = os.environ.get("INPUT_INPUT_FILE", "").strip()
+    if not path:
+        return None
+    try:
+        with open(path, "rb") as f:
+            data = f.read(MOUNT_MAX_BYTES + 1)
+    except OSError as e:
+        fail_soft(f"input-file could not be read: {e}")
+    if not data:
+        fail_soft("input-file is empty, so there is nothing to mount")
+    if len(data) > MOUNT_MAX_BYTES:
+        fail_soft(f"input-file is larger than the {MOUNT_MAX_BYTES}-byte mount "
+                  "cap; trim it or pass it with input-file-mode inline")
+    name = mount_name(path)
+    dot = name.rfind(".")
+    suffix = name[dot:].lower() if dot > 0 else ""
+    return InputMount(data=data, name=name,
+                      media_type=MOUNT_MEDIA_TYPES.get(suffix, "text/plain"))
+
+
+def mount_expiry(timeout_s: int) -> int:
+    """expires_in_seconds for an upload: the session timeout plus an hour,
+    inside the Files API bounds. Long enough that the file outlives the
+    session it is mounted on, short enough that a killed run's upload
+    does not linger."""
+    return min(max(timeout_s + MOUNT_EXPIRY_MIN_S, MOUNT_EXPIRY_MIN_S),
+               MOUNT_EXPIRY_MAX_S)
+
+
+def upload_mount(client, mount: InputMount, run_id: str, timeout_s: int,
+                 quiet: bool) -> str:
+    """Upload input-file and return its file id. The upload's own name
+    carries the run id so a leftover is traceable in the Console; the
+    sandbox path comes from mount_path, not from this name. Logs ids and
+    sizes, never content."""
+    from anthropic import APIError  # type: ignore
+
+    filename = f"ai-step-{run_id}-{os.urandom(3).hex()}-{mount.name}"
+    try:
+        meta = client.beta.files.upload(
+            file=(filename, mount.data, mount.media_type),
+            expires_in_seconds=mount_expiry(timeout_s),
+        )
+    except APIError as e:
+        if quiet:
+            fail_soft("could not upload input-file for GitHub App session")
+        fail_soft(f"could not upload input-file: {e}", getattr(e, "body", ""))
+    except Exception as e:
+        if quiet:
+            fail_soft("input-file upload failed for GitHub App session")
+        fail_soft(f"input-file upload failed: {e}")
+    print(f"ai-step: input-file uploaded as {meta.id} ({len(mount.data)} "
+          f"bytes), mounted at {mount.path}")
+    return meta.id
+
+
+def delete_upload(client, file_id: str, timeout_s: int, quiet: bool) -> None:
+    """Delete one upload. Never raises: it runs in a finally, and a
+    cleanup failure must not replace the error already being handled."""
+    try:
+        client.beta.files.delete(file_id)
+        print(f"ai-step: input-file upload {file_id} deleted")
+    except Exception as e:
+        detail = "" if quiet else f": {e}"
+        print(f"::warning::ai-step: could not delete input-file upload "
+              f"{file_id}{detail}; it expires {mount_expiry(timeout_s)}s "
+              "after upload, delete it in the Console sooner")
 
 
 def require(name: str) -> str:
@@ -294,13 +440,17 @@ def event_is_newer_than(event, sent_at: datetime | None) -> bool:
 
 
 def run_session(agent_name: str, user_content: str, api_key: str,
-                vault_id: str, timeout_s: int, github_app: dict | None = None) -> str:
+                vault_id: str, timeout_s: int, github_app: dict | None = None,
+                mount: InputMount | None = None) -> str:
     """Drive one turn against a deployed managed agent: resolve the agent
     by name, create a per-run environment, open a session (attaching the
-    vault when given), send the user message, wait for a confirmed idle
-    transition, gate on stop_reason, and return the agent's final message.
+    vault when given, and mounting input-file when `mount` is set), send
+    the user message, wait for a confirmed idle transition, gate on
+    stop_reason, and return the agent's final message.
     A running session is interrupted and confirmed stopped before teardown;
-    uncertain sessions keep their environment to avoid breaking active tools."""
+    uncertain sessions keep their environment to avoid breaking active tools.
+    The input-file upload is deleted on every exit path, first, since the
+    session holds its own copy of a mounted file."""
     from anthropic import Anthropic, APIError  # type: ignore
 
     if api_key:
@@ -361,12 +511,18 @@ def run_session(agent_name: str, user_content: str, api_key: str,
         fail_soft(f"environment creation failed: {e}")
 
     session = None
+    upload_id = None
     completion_observed = False
     try:
         kwargs: dict = {"agent": agent_id, "environment_id": env.id,
                         "title": f"ai-step {os.environ.get('GITHUB_REPOSITORY', '')}#{run_id}"}
         if vault_id:
             kwargs["vault_ids"] = [vault_id]
+        if mount is not None:
+            upload_id = upload_mount(client, mount, run_id, timeout_s,
+                                     quiet=credential is not None)
+            kwargs["resources"] = [{"type": "file", "file_id": upload_id,
+                                    "mount_path": f"/{mount.name}"}]
         session = client.beta.sessions.create(**kwargs)
         print(f"ai-step: session {session.id} against agent '{agent_name}'")
         sent = client.beta.sessions.events.send(
@@ -458,6 +614,11 @@ def run_session(agent_name: str, user_content: str, api_key: str,
             fail_soft("GitHub App session failed unexpectedly")
         fail_soft(f"session mode failed unexpectedly: {e}")
     finally:
+        # The upload goes first: it is workspace-visible and outlives the
+        # session unless deleted, and the session cleanup below can wait
+        # out a grace window that a cancelled job may not survive.
+        if upload_id is not None:
+            delete_upload(client, upload_id, timeout_s, quiet=credential is not None)
         # Do not remove the environment while a session may still be
         # running. Interrupt active sessions and confirm they stopped before
         # deleting them; retain the environment if cleanup is uncertain.
@@ -547,7 +708,21 @@ def main() -> None:
     mode = os.environ.get("INPUT_MODE", "") or "single"
     prompt = require("INPUT_PROMPT")
     schema_raw = require("INPUT_OUTPUT_SCHEMA")
-    input_text = read_input()
+    file_mode = input_file_mode()
+    mount = None
+    if file_mode != "inline":
+        if mode != "session":
+            fail_soft(f"input-file-mode '{file_mode}' needs agent: only a "
+                      "managed-agent session can mount a file")
+        mount = read_mount()
+    input_text = read_input(include_file=file_mode != "mount")
+    if mount is not None:
+        # The agent learns the path from its message; agents it hands work
+        # to read the same file at the same path.
+        note = (f"The input file is mounted at {mount.path}."
+                if file_mode == "mount" else
+                f"The input file above is also mounted at {mount.path}.")
+        input_text = f"{input_text}\n\n{note}" if input_text else note
 
     try:
         schema = json.loads(schema_raw)
@@ -577,7 +752,8 @@ def main() -> None:
         if any(app_values.values()) and (not all(app_values.values()) or not vault_id):
             fail_soft("all four github-app inputs and vault-id are required together")
         text = strip_fence(run_session(agent_name, user_content, api_key,
-                                       vault_id, timeout_s, app_values if any(app_values.values()) else None))
+                                       vault_id, timeout_s, app_values if any(app_values.values()) else None,
+                                       mount=mount))
         try:
             parsed = json.loads(text)
         except json.JSONDecodeError:

@@ -431,6 +431,75 @@ assert_kv() {
   [ "$(grep -c '^proceed=' "$GITHUB_OUTPUT")" -eq 1 ]
 }
 
+# --- input-file-mode ---------------------------------------------------------
+
+# input-file-mode rows: an explicit INPUT_INPUT_FILE_MODE, with or without
+# an agent. A key stands in for the credential so only the mode decides.
+run_script_file_mode() {
+  local mode="$1" agent="${2-}"
+  run env -u ANTHROPIC_FEDERATION_RULE_ID \
+    INPUT_PROVIDER=anthropic \
+    INPUT_EFFORT=medium \
+    INPUT_OUTPUT_SCHEMA="$SCHEMA" \
+    INPUT_AGENT="$agent" \
+    INPUT_ANTHROPIC_SESSION_KEY=sk-test-key \
+    INPUT_INPUT_FILE_MODE="$mode" \
+    GITHUB_OUTPUT="$GITHUB_OUTPUT" "$SCRIPT"
+}
+
+@test "input-file-mode unset or empty → inline, single mode still proceeds" {
+  run_script anthropic medium
+  [ "$status" -eq 0 ]
+  assert_kv proceed true
+  run_script_file_mode ""
+  [ "$status" -eq 0 ]
+  assert_kv proceed true
+  assert_kv mode single
+}
+
+@test "input-file-mode inline without agent → proceed=true" {
+  run_script_file_mode inline
+  [ "$status" -eq 0 ]
+  assert_kv proceed true
+  assert_kv mode single
+}
+
+@test "input-file-mode mount and both with agent → proceed=true, mode=session" {
+  for mode in mount both; do
+    : > "$GITHUB_OUTPUT"
+    run_script_file_mode "$mode" qa-team-flake-fixer
+    [ "$status" -eq 0 ]
+    assert_kv proceed true
+    assert_kv mode session
+  done
+}
+
+@test "input-file-mode mount or both without agent → proceed=false, reason names agent" {
+  for mode in mount both; do
+    : > "$GITHUB_OUTPUT"
+    run_script_file_mode "$mode"
+    [ "$status" -eq 0 ]
+    assert_kv proceed false
+    grep -q "^reason=input-file-mode '$mode' needs agent" "$GITHUB_OUTPUT"
+  done
+}
+
+@test "input-file-mode with a blank agent → proceed=false" {
+  run_script_file_mode mount "   "
+  [ "$status" -eq 0 ]
+  assert_kv proceed false
+}
+
+@test "unknown input-file-mode → proceed=false, reason lists the valid modes" {
+  for mode in Mount upload "mount both"; do
+    : > "$GITHUB_OUTPUT"
+    run_script_file_mode "$mode" qa-team-flake-fixer
+    [ "$status" -eq 0 ]
+    assert_kv proceed false
+    grep -q "^reason=invalid input-file-mode .*valid: inline, mount, both" "$GITHUB_OUTPUT"
+  done
+}
+
 # --- missing required envs ---------------------------------------------------
 
 @test "missing INPUT_PROVIDER fails loudly" {

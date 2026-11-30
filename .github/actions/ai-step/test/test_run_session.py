@@ -41,7 +41,8 @@ class FakeClient:
                  final_text='{"ok": true}', create_raises=None,
                  idle_event_delay=0, stop_is_str=False,
                  fresh_idle_event=True, delete_raises=None,
-                 retrieve_raises=None, interrupt_status="idle", send_unprocessed=False):
+                 retrieve_raises=None, interrupt_status="idle", send_unprocessed=False,
+                 upload_raises=None, file_delete_raises=None):
         self._statuses = list(statuses)
         self._stop = stop_reason
         self._final = final_text
@@ -55,7 +56,14 @@ class FakeClient:
         self._retrieve_raises = retrieve_raises
         self._interrupt_status = interrupt_status
         self._send_unprocessed = send_unprocessed
+        self._upload_raises = upload_raises
+        self._file_delete_raises = file_delete_raises
         self.deleted = {"sessions": [], "environments": []}
+        # Files API record, kept apart from `deleted` so the session and
+        # environment assertions stay exact
+        self.uploads = []
+        self.deleted_files = []
+        self.create_kwargs = None
         self.sent = []
         self.cleanup_order = []
 
@@ -96,6 +104,7 @@ class FakeClient:
             events = Events()
 
             def create(self, **kw):
+                client.create_kwargs = kw
                 if client._create_raises:
                     raise client._create_raises
                 return _obj(id="sess_test")
@@ -125,7 +134,22 @@ class FakeClient:
             def list(self):
                 return iter([_obj(name=n, id=f"agent_{n}") for n in agents])
 
-        self.beta = _obj(sessions=Sessions(), environments=Environments(), agents=Agents())
+        class Files:
+            def upload(self, **kw):
+                client.cleanup_order.append("upload")
+                client.uploads.append(kw)
+                if client._upload_raises:
+                    raise client._upload_raises
+                return _obj(id="file_test")
+
+            def delete(self, fid):
+                client.cleanup_order.append("delete-file")
+                if client._file_delete_raises:
+                    raise client._file_delete_raises
+                client.deleted_files.append(fid)
+
+        self.beta = _obj(sessions=Sessions(), environments=Environments(),
+                         agents=Agents(), files=Files())
 
 
 @pytest.fixture()
@@ -502,3 +526,217 @@ def test_session_result_file_holds_the_answer(run_mod, monkeypatch, tmp_path):
     assert len(path) == 1
     assert Path(path[0]).parent == tmp_path
     assert Path(path[0]).read_text() == answer
+
+
+# --- input-file-mode mount ---------------------------------------------------
+
+MOUNT_DATA = b'{"group": "caf\xe9"}'
+
+
+def _mount(mod):
+    return mod.InputMount(data=MOUNT_DATA, name="agent-input.json",
+                          media_type="application/json")
+
+
+def _run_mounted(mod, client, timeout_s=60):
+    _wire(mod, client)
+    return mod.run_session("sre-memory-curator", "hi", "sk-key", "", timeout_s,
+                           mount=_mount(mod))
+
+
+def test_mount_uploads_mounts_and_deletes(run_mod, monkeypatch):
+    monkeypatch.setenv("GITHUB_RUN_ID", "4242")
+    client = FakeClient()
+    assert _run_mounted(run_mod, client, timeout_s=2700) == '{"ok": true}'
+    (upload,) = client.uploads
+    name, data, media = upload["file"]
+    assert data == MOUNT_DATA
+    assert media == "application/json"
+    # the workspace-visible upload name traces back to the run; the
+    # sandbox path comes from mount_path alone
+    assert re.fullmatch(r"ai-step-4242-[0-9a-f]{6}-agent-input\.json", name)
+    assert upload["expires_in_seconds"] == 2700 + 3600
+    assert client.create_kwargs["resources"] == [
+        {"type": "file", "file_id": "file_test", "mount_path": "/agent-input.json"}]
+    assert client.deleted_files == ["file_test"]
+    assert client.deleted == {"sessions": ["sess_test"], "environments": ["env_test"]}
+
+
+def test_upload_is_deleted_before_session_cleanup(run_mod):
+    client = FakeClient()
+    _run_mounted(run_mod, client)
+    assert client.cleanup_order == ["upload", "delete-file", "delete-session",
+                                    "delete-environment"]
+
+
+def test_no_mount_makes_no_files_calls_and_no_resources(run_mod):
+    client = FakeClient()
+    _run(run_mod, client)
+    assert client.uploads == []
+    assert client.deleted_files == []
+    assert "resources" not in client.create_kwargs
+
+
+@pytest.mark.parametrize("knobs", [
+    {"statuses": ("running",)},                        # timeout
+    {"statuses": ("running", "terminated")},           # terminated
+    {"stop_reason": "max_tokens"},                     # non-end_turn
+    {"final_text": None},                              # no agent message
+    {"create_raises": FakeAPIError("boom")},           # session create
+    {"create_raises": RuntimeError("odd shape")},      # unexpected error
+])
+def test_upload_is_deleted_on_every_failure_path(run_mod, knobs):
+    client = FakeClient(**knobs)
+    with pytest.raises(SystemExit) as exc:
+        _run_mounted(run_mod, client, timeout_s=1)
+    assert exc.value.code == 0
+    _assert_failed(run_mod)
+    assert client.deleted_files == ["file_test"]
+
+
+def test_upload_is_deleted_when_delete_session_fails(run_mod):
+    client = FakeClient(delete_raises=FakeAPIError("refused"))
+    _run_mounted(run_mod, client)
+    assert client.deleted_files == ["file_test"]
+    assert client.deleted["environments"] == []
+
+
+def test_upload_failure_fails_soft_creates_no_session_and_deletes_env(run_mod):
+    client = FakeClient(upload_raises=FakeAPIError("413 too large"))
+    with pytest.raises(SystemExit) as exc:
+        _run_mounted(run_mod, client)
+    assert exc.value.code == 0
+    _assert_failed(run_mod)
+    assert "reason=could not upload input-file: 413 too large" in _output(run_mod)
+    assert client.create_kwargs is None
+    assert client.deleted_files == []
+    assert client.deleted["environments"] == ["env_test"]
+
+
+def test_unexpected_upload_error_fails_soft(run_mod):
+    client = FakeClient(upload_raises=OSError("connection reset"))
+    with pytest.raises(SystemExit):
+        _run_mounted(run_mod, client)
+    assert "reason=input-file upload failed: connection reset" in _output(run_mod)
+    assert client.deleted["environments"] == ["env_test"]
+
+
+def test_upload_delete_failure_warns_and_keeps_the_answer(run_mod, capsys):
+    client = FakeClient(file_delete_raises=FakeAPIError("503"))
+    assert _run_mounted(run_mod, client) == '{"ok": true}'
+    out = capsys.readouterr().out
+    assert "::warning::ai-step: could not delete input-file upload file_test: 503" in out
+    assert "expires 3660s after upload" in out
+    # the session and environment are still cleaned up
+    assert client.deleted == {"sessions": ["sess_test"], "environments": ["env_test"]}
+
+
+def test_github_app_session_hides_upload_error_detail(run_mod, monkeypatch, capsys):
+    _wire(run_mod, FakeClient(upload_raises=FakeAPIError("secret-token")))
+
+    class FakeCredential:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def renew(self, force=False):
+            pass
+
+    monkeypatch.setitem(sys.modules, "github_app",
+                        _obj(AppError=RuntimeError, GitHubCredential=FakeCredential))
+    with pytest.raises(SystemExit):
+        run_mod.run_session("sre-memory-curator", "hi", "", "vlt", 60,
+                            {"key": "secret"}, mount=_mount(run_mod))
+    assert "secret-token" not in capsys.readouterr().out
+    assert "secret-token" not in _output(run_mod)
+    assert "reason=could not upload input-file for GitHub App session" in _output(run_mod)
+
+
+def test_upload_log_names_id_and_size_not_content(run_mod, capsys):
+    _run_mounted(run_mod, FakeClient())
+    out = capsys.readouterr().out
+    assert f"uploaded as file_test ({len(MOUNT_DATA)} bytes)" in out
+    assert "/mnt/session/uploads/agent-input.json" in out
+    assert "caf" not in out
+
+
+# --- input-file-mode through main() ------------------------------------------
+
+
+def _sent_text(client):
+    (events,) = [e for e in client.sent if e[0]["type"] == "user.message"]
+    return events[0]["content"][0]["text"]
+
+
+def test_main_mount_names_the_path_instead_of_the_contents(run_mod, monkeypatch, tmp_path):
+    pytest.importorskip("jsonschema")
+    f = tmp_path / "agent-input.json"
+    f.write_bytes(b'{"spec": "FILE-CONTENT"}')
+    client = FakeClient()
+    _main_session(run_mod, monkeypatch, client, INPUT_INPUT="inline part",
+                  INPUT_INPUT_FILE=str(f), INPUT_INPUT_FILE_MODE="mount")
+    text = _sent_text(client)
+    assert "FILE-CONTENT" not in text
+    assert text == ("hi\n\ninline part\n\nThe input file is mounted at "
+                    "/mnt/session/uploads/agent-input.json.")
+    assert client.uploads[0]["file"][1] == b'{"spec": "FILE-CONTENT"}'
+    assert client.deleted_files == ["file_test"]
+    assert "conclusion=success" in _output(run_mod)
+
+
+def test_main_both_inlines_the_contents_and_names_the_path(run_mod, monkeypatch, tmp_path):
+    pytest.importorskip("jsonschema")
+    f = tmp_path / "agent-input.json"
+    f.write_text("FILE-CONTENT")
+    client = FakeClient()
+    _main_session(run_mod, monkeypatch, client, INPUT_INPUT_FILE=str(f),
+                  INPUT_INPUT_FILE_MODE="both")
+    assert _sent_text(client) == ("hi\n\nFILE-CONTENT\n\nThe input file above is "
+                                  "also mounted at /mnt/session/uploads/agent-input.json.")
+    assert client.deleted_files == ["file_test"]
+
+
+def test_main_mount_without_input_file_uploads_nothing(run_mod, monkeypatch):
+    pytest.importorskip("jsonschema")
+    monkeypatch.delenv("INPUT_INPUT_FILE", raising=False)
+    client = FakeClient()
+    _main_session(run_mod, monkeypatch, client, INPUT_INPUT_FILE_MODE="mount")
+    assert _sent_text(client) == "hi"
+    assert client.uploads == []
+    assert "resources" not in client.create_kwargs
+
+
+def test_main_inline_default_sends_the_contents_and_uploads_nothing(run_mod, monkeypatch, tmp_path):
+    pytest.importorskip("jsonschema")
+    monkeypatch.delenv("INPUT_INPUT_FILE_MODE", raising=False)
+    f = tmp_path / "agent-input.json"
+    f.write_text("FILE-CONTENT")
+    client = FakeClient()
+    _main_session(run_mod, monkeypatch, client, INPUT_INPUT_FILE=str(f))
+    assert _sent_text(client) == "hi\n\nFILE-CONTENT"
+    assert client.uploads == []
+
+
+def test_main_mount_in_single_mode_fails_soft_before_any_call(run_mod, monkeypatch, tmp_path):
+    f = tmp_path / "agent-input.json"
+    f.write_text("x")
+    for k, v in {"INPUT_PROVIDER": "anthropic", "INPUT_MODE": "single",
+                 "INPUT_PROMPT": "hi", "INPUT_OUTPUT_SCHEMA": '{"type": "object"}',
+                 "INPUT_INPUT_FILE": str(f), "INPUT_INPUT_FILE_MODE": "mount"}.items():
+        monkeypatch.setenv(k, v)
+    with pytest.raises(SystemExit) as exc:
+        run_mod.main()
+    assert exc.value.code == 0
+    _assert_failed(run_mod)
+    assert "reason=input-file-mode 'mount' needs agent" in _output(run_mod)
+
+
+def test_main_mount_of_an_empty_file_fails_before_any_call(run_mod, monkeypatch, tmp_path):
+    f = tmp_path / "agent-input.json"
+    f.write_bytes(b"")
+    client = FakeClient()
+    with pytest.raises(SystemExit):
+        _main_session(run_mod, monkeypatch, client, INPUT_INPUT_FILE=str(f),
+                      INPUT_INPUT_FILE_MODE="mount")
+    assert "reason=input-file is empty" in _output(run_mod)
+    assert client.uploads == []
+    assert client.create_kwargs is None

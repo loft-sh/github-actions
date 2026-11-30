@@ -6,7 +6,8 @@
 #
 # Required env: INPUT_PROVIDER, INPUT_EFFORT, INPUT_OUTPUT_SCHEMA
 # Optional env: INPUT_AGENT, INPUT_ANTHROPIC_SESSION_KEY, INPUT_SESSION_TIMEOUT,
-#               INPUT_MAX_TOKENS (single-call mode; empty means 4096)
+#               INPUT_MAX_TOKENS (single-call mode; empty means 4096),
+#               INPUT_INPUT_FILE_MODE (inline, mount or both; empty means inline)
 # Writes to $GITHUB_OUTPUT:
 #   proceed=true|false  — whether the AI step should run
 #   reason=<string>     — one-line explanation (populated on skip)
@@ -27,6 +28,7 @@ INPUT_AGENT="${INPUT_AGENT:-}"
 INPUT_ANTHROPIC_SESSION_KEY="${INPUT_ANTHROPIC_SESSION_KEY:-}"
 INPUT_SESSION_TIMEOUT="${INPUT_SESSION_TIMEOUT:-1200}"
 INPUT_MAX_TOKENS="${INPUT_MAX_TOKENS:-4096}"
+INPUT_INPUT_FILE_MODE="${INPUT_INPUT_FILE_MODE:-inline}"
 
 # The Anthropic SDK refuses a non-streaming request whose max_tokens implies
 # more than 10 minutes of generation (3600 s * max_tokens / 128000 > 600), so
@@ -69,6 +71,16 @@ if [ "$app_count" -ne 0 ]; then
   if [ -z "${INPUT_AGENT//[[:space:]]/}" ] || [ -z "${vault_id//[[:space:]]/}" ]; then
     skip "github-app inputs require agent and vault-id"
   fi
+fi
+
+# input-file-mode: mount and both upload input-file and mount it in a
+# managed-agent session, so they mean nothing without agent.
+case "$INPUT_INPUT_FILE_MODE" in
+  inline|mount|both) ;;
+  *) skip "invalid input-file-mode '$INPUT_INPUT_FILE_MODE'; valid: inline, mount, both" ;;
+esac
+if [ "$INPUT_INPUT_FILE_MODE" != inline ] && [ -z "${INPUT_AGENT//[[:space:]]/}" ]; then
+  skip "input-file-mode '$INPUT_INPUT_FILE_MODE' needs agent: only a managed-agent session can mount a file"
 fi
 
 # session mode: agent names a deployed managed agent. Anthropic-only, and
