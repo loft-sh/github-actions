@@ -34,6 +34,20 @@ inputs:
       process when one variable exceeds 128 KiB.
     required: false
     default: ''
+  input-file-mode:
+    description: |
+      How input-file reaches a managed agent: `inline` (default) appends
+      its contents to the opening message; `mount` uploads it through
+      the Files API, mounts it under /mnt/session/uploads by its own
+      file name, and names that path in the message instead; `both`
+      does both. Mount it when the agent hands its input to other
+      agents, so they read the file instead of the agent retyping it.
+      Requires agent. The upload is workspace-visible, not eligible for
+      zero data retention, capped at 16 MiB, deleted when the step
+      ends, and set to expire an hour after session-timeout-seconds in
+      case the job is killed first.
+    required: false
+    default: 'inline'
   max-tokens:
     description: |
       Most tokens the model may generate (positive integer). A response
@@ -150,6 +164,7 @@ runs:
         INPUT_MAX_TOKENS: ${{ inputs.max-tokens }}
         INPUT_OUTPUT_SCHEMA: ${{ inputs.output-schema }}
         INPUT_AGENT: ${{ inputs.agent }}
+        INPUT_INPUT_FILE_MODE: ${{ inputs.input-file-mode }}
         INPUT_ANTHROPIC_SESSION_KEY: ${{ inputs.anthropic-session-key }}
         INPUT_SESSION_TIMEOUT: ${{ inputs.session-timeout-seconds }}
         INPUT_VAULT_ID: ${{ inputs.vault-id }}
@@ -182,6 +197,7 @@ runs:
         INPUT_PROMPT: ${{ inputs.prompt }}
         INPUT_INPUT: ${{ inputs.input }}
         INPUT_INPUT_FILE: ${{ inputs.input-file }}
+        INPUT_INPUT_FILE_MODE: ${{ inputs.input-file-mode }}
         INPUT_MAX_TOKENS: ${{ inputs.max-tokens }}
         INPUT_OUTPUT_SCHEMA: ${{ inputs.output-schema }}
         INPUT_ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
