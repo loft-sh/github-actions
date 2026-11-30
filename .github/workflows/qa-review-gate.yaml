@@ -58,6 +58,10 @@ on:
         description: 'Comma-separated names of the e2e workflows whose runs count for the test-run check: the same list as the workflow_run trigger. Empty: only the workflow of the run that finished.'
         type: string
         default: ''
+      parked-paths:
+        description: 'Comma-separated glob patterns (the qa-paths syntax) of e2e suites that no CI runs. New specs in a file under one are not required by the test-run check. Empty: every new spec is required.'
+        type: string
+        default: ''
       base-bound-workflows:
         description: 'Comma-separated file names of e2e workflows whose suite depends on the PR base (vcluster-pro: e2e.yaml). A dispatch run of one counts only when its run-name ends with `onto <base-ref>`. Empty: a dispatch run that names no base counts for any base.'
         type: string
@@ -158,6 +162,7 @@ jobs:
           bot-prs: ${{ inputs.bot-prs }}
           qa-team: ${{ inputs.qa-team }}
           qa-paths: ${{ inputs.qa-paths }}
+          parked-paths: ${{ inputs.parked-paths }}
           check-name: ${{ inputs.check-name }}
           test-check-name: ${{ inputs.test-check-name }}
           report-trees: ${{ inputs.report-trees }}

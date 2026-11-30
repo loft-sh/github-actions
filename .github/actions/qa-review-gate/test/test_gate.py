@@ -1992,6 +1992,16 @@ def test_added_specs_reads_added_specs_with_their_line_in_e2e_go_only():
     ]
 
 
+def test_added_specs_leaves_out_a_file_under_a_parked_path(monkeypatch, capsys):
+    parked = "e2e/prerelease/customerflows/on-demand-vms/vms_test.go"
+    diff = DIFF + f'\n+++ b/{parked}\n@@ -1,0 +1,2 @@\n+\tIt("launches a vm", func() {{\n+\tDescribe(name, func() {{'
+    with pytest.raises(gate.GateError):  # not parked: the unreadable container stops the gate
+        gate.added_specs(diff)
+    monkeypatch.setenv("INPUT_PARKED_PATHS", "e2e/prerelease/customerflows/on-demand-vms/**")
+    assert gate.added_specs(diff) == gate.added_specs(DIFF)
+    assert f"{parked} is under a parked path" in capsys.readouterr().out
+
+
 def test_unescape_go_reads_the_literal_like_go():
     assert gate.unescape_go(r'a \"b\" \\ c\n') == 'a "b" \\ c\n'
 
@@ -2088,6 +2098,14 @@ def test_missing_patch_for_added_e2e_file_cannot_pass(monkeypatch):
     assert check["conclusion"] == "action_required"
     assert "No usable diff for e2e/big.go" in check["summary"]
     assert "/test-e2e <label-filter>" in check["summary"]
+
+
+def test_missing_patch_for_a_parked_file_does_not_stop_the_gate(monkeypatch):
+    big = "e2e/prerelease/customerflows/on-demand-vms/big_test.go"
+    monkeypatch.setattr(gate, "gh_api", review_api(files=[{"filename": big, "additions": 1}]))
+    monkeypatch.setenv("INPUT_PARKED_PATHS", "e2e/prerelease/customerflows/on-demand-vms/**")
+    check = gate.collect_review(review_event(), "o/r", "tok", "loft-bot", "qa-review")["checks"][1]
+    assert check["conclusion"] == "success" and "adds no e2e spec" in check["title"]
 
 
 def test_reconciliation_ignores_other_provisional_openers(monkeypatch):

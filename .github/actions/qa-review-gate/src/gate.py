@@ -596,14 +596,23 @@ def decide_comment(event, override_logins, check_name, test_check="qa-test-run",
             "pr_number": issue.get("number")}
 
 
+def parked(path):
+    """True for a file under a `parked-paths` pattern: a suite that no CI runs."""
+    return bool(qa_owned([path], parse_paths(os.environ.get("INPUT_PARKED_PATHS", ""))))
+
+
 def added_specs(diff):
     """Specs the diff adds in e2e Go files, as {path, line, text}: an `It("...")`,
-    `Specify("...")` or table `Entry("...")` on an added line, with its line in the new file."""
+    `Specify("...")` or table `Entry("...")` on an added line, with its line in the new file.
+    A file under a parked path (`parked-paths`: a suite no CI runs) is left out."""
     specs, in_e2e_go, path, line = [], False, "", 0
     for raw in diff.splitlines():
         if raw.startswith("+++ "):
             path = raw[4:].removeprefix("b/")
             in_e2e_go = path.endswith(".go") and ("/e2e" in f"/{path}")
+            if in_e2e_go and parked(path):
+                print(f"::notice::qa-review-gate: {path} is under a parked path, no CI runs it; its new specs are not required")
+                in_e2e_go = False
             continue
         hunk = HUNK.match(raw)
         if hunk:
@@ -906,7 +915,8 @@ def pr_diff(repo, base_ref, head_sha, token):
         raise GateError(f"compare lists {COMPARE_FILE_CAP} files; the diff may be cut")
     for f in files:
         path = f["filename"]
-        if path.endswith(".go") and "/e2e" in f"/{path}" and f.get("additions", 1) > 0 and not f.get("patch"):
+        if (path.endswith(".go") and "/e2e" in f"/{path}" and f.get("additions", 1) > 0 and not f.get("patch")
+                and not parked(path)):
             raise GateError(f"No usable diff for {path}; cannot identify added specs")
     return "\n".join(f"+++ b/{f['filename']}\n{f.get('patch') or ''}" for f in files)
 

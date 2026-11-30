@@ -49,6 +49,10 @@ inputs:
     description: 'Comma-separated glob patterns of the QA-owned paths the review panel runs on. A PR that touches none of them passes both check-runs as out of scope.'
     required: false
     default: 'e2e*/**,staging/github.com/loft-sh/vcluster/e2e/**,.github/workflows/e2e*.yaml'
+  parked-paths:
+    description: 'Comma-separated glob patterns (the qa-paths syntax) of e2e suites that no CI runs. New specs in a file under one are not required by the test-run check. Empty: every new spec is required.'
+    required: false
+    default: ''
   qa-team:
     description: 'org/slug of the team asked for a review on /qa-review human. Empty skips the request.'
     required: false
@@ -105,6 +109,7 @@ runs:
         INPUT_BOT_PRS: ${{ inputs.bot-prs }}
         INPUT_QA_TEAM: ${{ inputs.qa-team }}
         INPUT_QA_PATHS: ${{ inputs.qa-paths }}
+        INPUT_PARKED_PATHS: ${{ inputs.parked-paths }}
         INPUT_CHECK_NAME: ${{ inputs.check-name }}
         INPUT_TEST_CHECK_NAME: ${{ inputs.test-check-name }}
         INPUT_REPORT_TREES: ${{ inputs.report-trees }}
