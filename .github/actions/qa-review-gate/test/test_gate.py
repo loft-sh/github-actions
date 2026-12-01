@@ -2181,8 +2181,9 @@ def test_last_command_is_the_newest_first_line_a_member_commented():
 
 
 def pending_check(conclusion="action_required", summary="New specs this PR adds:"):
-    return {"check": {"name": "qa-test-run", "head_sha": "abc", "conclusion": conclusion, "summary": summary},
-            "pr_number": 7}
+    return {"check": {"name": "qa-test-run", "head_sha": "abc", "conclusion": conclusion, "summary": summary,
+                      "title": "QA test run: 1 new spec(s) wait"},
+            "request_qa_review": False, "pr_number": 7}
 
 
 def test_add_last_command_extends_a_test_run_check_that_is_not_green(monkeypatch):
@@ -2225,24 +2226,18 @@ def test_add_last_command_leaves_the_check_alone_when_there_is_nothing_safe_to_a
     assert "could not read the PR comments" in capsys.readouterr().out
 
 
-def test_main_adds_the_last_command_before_it_writes_the_checks(tmp_path, monkeypatch):
-    event, files = human_pr_event(["docs/README.md"])
-    event_file = tmp_path / "event.json"
-    event_file.write_text(json.dumps(event))
-    for key, value in {"INPUT_MODE": "bot", "GITHUB_EVENT_PATH": str(event_file), "GITHUB_REPOSITORY": "o/r",
-                       "INPUT_GITHUB_TOKEN": "tok"}.items():
-        monkeypatch.setenv(key, value)
-    order = []
+def test_apply_adds_the_last_command_so_the_sweep_and_the_regrade_get_it_too(monkeypatch):
+    # sweep_one and regrade_if_retargeted call apply() and not main().
+    writes = []
     def api(args, token, payload=None):
-        if "/compare/" in args[0]:
-            return {"files": [{"filename": f} for f in files]}
-        if args[0] == "repos/o/r/pulls/12":
-            return {"number": 12, "base": {"ref": "main", "sha": BASE}, "head": {"sha": HEAD}}
+        if "/issues/7/comments" in args[0]:
+            return [[comment("/test-e2e nightly")]]
         if payload is not None:
-            order.append("write")
+            writes.append(payload)
             return {"id": 1}
-        return {}
+        return {}  # an unexpected shape for a read: no comment, no error
     monkeypatch.setattr(gate, "gh_api", api)
-    monkeypatch.setattr(gate, "add_last_command", lambda decision, repo, token, test_check: order.append((repo, test_check)))
-    assert gate.main() == 0
-    assert order[0] == ("o/r", "qa-test-run") and "write" in order[1:]
+    gate.apply(pending_check(), "o/r", "tok", "", "https://run")
+    assert "was `/test-e2e nightly`" in json.dumps(writes)
+    text = SRC.read_text()
+    assert text.count("add_last_command(") == 2  # the definition and the one call in apply()

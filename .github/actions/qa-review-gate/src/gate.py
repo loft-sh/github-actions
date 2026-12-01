@@ -1054,7 +1054,9 @@ def add_last_command(decision, repo, token, test_check):
     except GateError as error:
         print(f"::notice::qa-review-gate: could not read the PR comments for the last /test-e2e command: {error}")
         return
-    command = last_command([c for page in pages or [] for c in page])
+    # --slurp gives a list of pages; another shape has no comment to read.
+    command = last_command([c for page in (pages if isinstance(pages, list) else [])
+                            if isinstance(page, list) for c in page if isinstance(c, dict)])
     note = (f"\n\nThe last `/test-e2e` command on this PR was `{command}`. Check that it selects the specs "
             "above, then comment it again to run them on this commit.")
     if command and len(check.get("summary", "")) + len(note) <= SUMMARY_ROOM:
@@ -1227,6 +1229,8 @@ def apply(decision, repo, token, qa_team, run_url, panel_login="loft-bot"):
     """Create the check-run(s), hand the PR to its author or request the QA team when asked.
     Returns the head the checks landed on, or None when the comment binds to no verdict."""
     checks = decision.get("checks") or [decision["check"]]
+    # Here, so each path that writes a check gets it: the sweep and the retarget regrade too.
+    add_last_command(decision, repo, token, os.environ.get("INPUT_TEST_CHECK_NAME", "qa-test-run"))
     head = checks[0]["head_sha"]
     if head is None:
         head, why = comment_head(decision, repo, token, panel_login)
@@ -1349,7 +1353,6 @@ def main():
             reply(repo, decision["pr_number"], f"the comment did nothing: {decision['skip']}.", token)
         return 0
     qa_team, run_url = os.environ.get("INPUT_QA_TEAM", ""), os.environ.get("INPUT_RUN_URL", "")
-    add_last_command(decision, repo, token, test_check)
     head = apply(decision, repo, token, qa_team, run_url, panel_login)
     for check in decision.get("checks") or [decision["check"]] if head else []:
         print(f"qa-review-gate: {check['name']} -> {check['conclusion']} on {head[:7]}")
