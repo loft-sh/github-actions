@@ -25,18 +25,16 @@ def outputs_of(path):
         i = end + 1
     return values
 
-# Blocks cut from the ginkgo job logs of nightlies 39697400024 and 40606234022, timestamps and colours included.
+# A synthetic job log in the shape ginkgo and the runner print, timestamps and colours included: two sibling
+# containers skipped in BeforeEach, a failed spec with a timeline, one whose cleanup failed too, a BeforeAll skip.
 with open(os.path.join(os.path.dirname(__file__), "fixtures", "nightly-job-log.txt"), errors="replace") as f:
     REAL_LOG = f.read()
 REAL_LINES = [clean(line) for line in REAL_LOG.splitlines()]
 
-DELETION = ("Virtual Cluster Instance Deletion Virtual Cluster Instance Deletion Prevention Lifecycle "
-            "should allow deletion after removing all prevention")
-NODE_PROFILES = ("Node Profiles - Manual joined node convergence removes only the profile's own keys when the node's "
-                 "profile assignment is cleared, leaving a hand-set label intact")
-AZURE = ("Auto Nodes with auto nodes on Azure being dynamically created having ready NetworkEnvironment "
-         "should scale a second node once more CPU resources needed")
-USAGE = "Usage snapshots Test usage snapshots captures new virtual cluster"
+DELETION = "Widget Deletion Widget Deletion Prevention Lifecycle should allow deletion after removing all prevention"
+NODE_PROFILES = "Label Profiles - Manual joined node convergence removes only the profile's own keys when the profile is cleared, leaving a hand-set label intact"
+AZURE = "Auto Scaling with nodes on Cloud B being dynamically created having a ready network should scale a second node once more CPU is needed"
+USAGE = "Usage reports Test usage reports captures a new cluster"
 
 
 class PromptTest(unittest.TestCase):
@@ -68,26 +66,26 @@ class RealLogTest(unittest.TestCase):
         self.assertEqual(len(blocks), 1)
         lines = blocks[0].splitlines()
         self.assertEqual(lines[0], "• [FAILED] [2.198 seconds]")
-        self.assertTrue(lines[1].startswith("Virtual Cluster Instance Deletion Virtual Cluster Instance Deletion Prevention Lifecycle [It] should allow"))
-        self.assertIn("[FAILED] in [It] - /home/runner/work/loft-enterprise/loft-enterprise/e2e/test_features/deletion/deletion.go:239", blocks[0])
+        self.assertTrue(lines[1].startswith("Widget Deletion Widget Deletion Prevention Lifecycle [It] should allow"))
+        self.assertIn("[FAILED] in [It] - /home/runner/work/loft-enterprise/loft-enterprise/e2e/test_features/widgets/widgets.go:239", blocks[0])
         self.assertIn("[FAILED] in [DeferCleanup (All)]", blocks[0], "the cleanup failure sits inside the spec's own block")
-        self.assertNotIn("Node Profiles", blocks[0])
+        self.assertNotIn("Label Profiles", blocks[0])
 
     def test_a_before_each_failure_is_found_under_its_own_container_only(self):
         text = excerpt_for(REAL_LINES, AZURE)
-        self.assertIn("Auto Nodes with auto nodes on Azure [BeforeEach] being dynamically created", text)
-        self.assertIn("auto_nodes.go:638", text)
-        self.assertNotIn("auto_nodes.go:567", text, "the GCP sibling shares the first words and the leaf")
+        self.assertIn("Auto Scaling with nodes on Cloud B [BeforeEach] being dynamically created", text)
+        self.assertIn("scaling.go:222", text)
+        self.assertNotIn("scaling.go:111", text, "the Cloud A sibling shares the first words and the leaf")
 
     def test_a_before_all_failure_is_found(self):
         text = excerpt_for(REAL_LINES, USAGE)
-        self.assertTrue(text.splitlines()[1].startswith("Usage snapshots [BeforeAll] Test usage snapshots captures"))
-        self.assertIn("platform-db is not enabled", text)
+        self.assertTrue(text.splitlines()[1].startswith("Usage reports [BeforeAll] Test usage reports captures"))
+        self.assertIn("optional database is not enabled", text)
 
     def test_summary_and_step_lines_are_never_blocks(self):
         blocks = spec_blocks(REAL_LINES, NODE_PROFILES)
         self.assertEqual(len(blocks), 1)
-        self.assertIn("[FAILED] Detected OS: ubuntu", blocks[0])
+        self.assertIn("[FAILED] join script exited 1", blocks[0])
         self.assertNotIn("Summarizing", blocks[0])
         self.assertNotIn("[AfterAll] skipped", blocks[0])
         self.assertEqual(excerpt_for(REAL_LINES, "never printed"), "")

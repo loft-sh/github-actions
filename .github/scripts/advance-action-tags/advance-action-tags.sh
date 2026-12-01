@@ -95,11 +95,20 @@ if [[ -n "$event_file_count" && "$event_file_count" != "$file_count" ]]; then
   fail "GitHub returned $file_count changed files for PR #$pr_number, but the event reports $event_file_count; tags were not changed"
 fi
 
+declare -A workflow_actions=(
+  ["flake-autopilot.yaml"]=flake-autopilot
+  ["flake-autopilot-verify.yaml"]=flake-autopilot
+  ["flake-autopilot-merged.yaml"]=flake-autopilot
+  ["flake-autopilot-refresh.yaml"]=flake-autopilot
+)
+
 declare -A changed_actions=()
 while IFS= read -r path; do
   [[ -n "$path" ]] || continue
   if [[ "$path" =~ ^\.github/actions/([^/]+)/ ]]; then
     changed_actions["${BASH_REMATCH[1]}"]=1
+  elif [[ "$path" =~ ^\.github/workflows/([^/]+)$ && -n "${workflow_actions[${BASH_REMATCH[1]}]:-}" ]]; then
+    changed_actions["${workflow_actions[${BASH_REMATCH[1]}]}"]=1
   fi
 done < <(jq -r '.[][] | [.filename, .previous_filename] | .[]? | select(type == "string")' <<< "$files_json")
 

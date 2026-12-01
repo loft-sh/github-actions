@@ -1,72 +1,79 @@
-2026-10-22T00:47:31.8177823Z ##[endgroup]
-2026-10-22T00:47:31.8178487Z [38;5;243m------------------------------[0m
-2026-10-22T00:47:31.8179226Z [38;5;14mS [SKIPPED] [0.001 seconds][0m
-2026-10-22T00:47:31.8181738Z [0mAuto Nodes [38;5;14m[1mwith auto nodes on GCP [BeforeEach] [0mbeing dynamically created [38;5;243mhaving ready NetworkEnvironment [0mshould scale a second node once more CPU resources needed[0m [38;5;204m[auto-nodes, core, nightly][0m
-2026-10-22T00:47:31.8185047Z   [38;5;14m[BeforeEach][0m [38;5;243m/home/runner/work/loft-enterprise/loft-enterprise/e2e/test_features/auto_nodes/auto_nodes.go:567[0m
-2026-10-22T00:47:31.8187002Z   [38;5;243m[It] /home/runner/work/loft-enterprise/loft-enterprise/e2e/test_features/auto_nodes/auto_nodes.go:601[0m
-2026-10-22T00:47:31.8188082Z 
-2026-10-22T00:47:31.8189080Z   [38;5;14m[SKIPPED] not yet activated in CI[0m
-2026-10-22T00:47:31.8205659Z ##[notice]BeforeEach 10/22/26 00:47:31.813
-2026-10-22T00:47:31.8207012Z [38;5;243m------------------------------[0m
-2026-10-22T00:47:31.8238503Z [38;5;14mS [SKIPPED] [0.001 seconds][0m
-2026-10-22T00:47:31.8240966Z [0mAuto Nodes [38;5;14m[1mwith auto nodes on Azure [BeforeEach] [0mbeing dynamically created [38;5;243mhaving ready NetworkEnvironment [0mshould scale a second node once more CPU resources needed[0m [38;5;204m[auto-nodes, core, nightly][0m
-2026-10-22T00:47:31.8244270Z   [38;5;14m[BeforeEach][0m [38;5;243m/home/runner/work/loft-enterprise/loft-enterprise/e2e/test_features/auto_nodes/auto_nodes.go:638[0m
-2026-10-22T00:47:31.8246335Z   [38;5;243m[It] /home/runner/work/loft-enterprise/loft-enterprise/e2e/test_features/auto_nodes/auto_nodes.go:672[0m
-2026-10-22T00:47:31.8247230Z 
-2026-10-22T00:47:31.8247684Z   [38;5;14m[SKIPPED] not yet activated in CI[0m
-2026-10-22T00:47:31.8249445Z ##[notice]BeforeEach 10/22/26 00:47:31.815
-2026-10-22T00:47:31.8250260Z [38;5;243m------------------------------[0m
-2026-10-22T01:31:53.4440852Z   [1mSTEP:[0m validating fall-back to default project RBAC [38;5;243m@ 10/22/26 01:31:51.305[0m
-2026-10-22T01:31:53.4442837Z   [1mSTEP:[0m [AfterAll] skipped [38;5;243m@ 10/22/26 01:31:53.319[0m
-2026-10-22T01:31:53.4444338Z ##[endgroup]
-2026-10-22T01:31:53.4445223Z [38;5;243m------------------------------[0m
-2026-10-22T01:42:21.6179365Z [38;5;9m• [FAILED] [42.131 seconds][0m
-2026-10-22T01:42:21.6182228Z [0mNode Profiles - Manual joined node convergence [38;5;9m[1m[It] removes only the profile's own keys when the node's profile assignment is cleared, leaving a hand-set label intact[0m [38;5;204m[core, node-profiles, nightly][0m
-2026-10-22T01:42:21.6185328Z [38;5;243m/home/runner/work/loft-enterprise/loft-enterprise/e2e/test_features/node_profiles/node_profiles_convergence.go:445[0m
-2026-10-22T01:42:21.6186602Z 
-2026-10-22T01:42:21.6187365Z ##[group]Timeline
-2026-10-22T01:42:21.6188781Z   [1mSTEP:[0m Creating node profile clear [38;5;243m@ 10/22/26 01:41:39.484[0m
-2026-10-22T01:42:21.6190468Z   [1mSTEP:[0m Creating a project [38;5;243m@ 10/22/26 01:41:39.515[0m
-2026-10-22T01:42:21.6192395Z   [1mSTEP:[0m Creating a private-nodes tenant cluster [38;5;243m@ 10/22/26 01:41:40.555[0m
-2026-10-22T01:42:21.6194523Z   [1mSTEP:[0m Waiting for the tenant cluster to be ready [38;5;243m@ 10/22/26 01:41:40.633[0m
-2026-10-22T01:42:21.6197378Z   [1mSTEP:[0m Waiting for vCluster "node-profile-clear-imrujx" in project namespace "p-node-profile-clear-qlgsg" to be ready [38;5;243m@ 10/22/26 01:41:40.633[0m
-2026-10-22T01:42:21.6199942Z   [1mSTEP:[0m Requesting the node join command [38;5;243m@ 10/22/26 01:42:17.168[0m
-2026-10-22T01:42:21.6201978Z   [1mSTEP:[0m Joining node np-clear-imrujx to the tenant cluster [38;5;243m@ 10/22/26 01:42:17.227[0m
-2026-10-22T01:42:21.6204044Z   [1mSTEP:[0m Waiting for node pod np-clear-imrujx to be ready [38;5;243m@ 10/22/26 01:42:17.236[0m
-2026-10-22T01:42:21.6206445Z   [1mSTEP:[0m Staging the preloaded Kubernetes v1.36.5 bundle in node pod np-clear-imrujx [38;5;243m@ 10/22/26 01:42:19.696[0m
-2026-10-22T01:42:21.6208887Z   [1mSTEP:[0m Joining node np-clear-imrujx to the tenant cluster via the platform join command [38;5;243m@ 10/22/26 01:42:21.175[0m
-2026-10-22T01:42:21.6211065Z   [1mSTEP:[0m Running the join script on node pod np-clear-imrujx [38;5;243m@ 10/22/26 01:42:21.175[0m
-2026-10-22T01:42:21.6213604Z   [38;5;9m[FAILED][0m in [It] - /home/runner/work/loft-enterprise/loft-enterprise/e2e/setup/privatenode/bundle.go:107 [38;5;243m@ 10/22/26 01:42:21.453[0m
-2026-10-22T01:42:21.6215720Z ##[endgroup]
-2026-10-22T01:42:21.6216327Z 
-2026-10-22T01:42:21.6216860Z   [38;5;9m[FAILED] Detected OS: ubuntu
-2026-10-22T01:42:21.6217939Z   Preparing node for Kubernetes installation...
-2026-10-22T01:42:21.6219034Z   Kubernetes version: v1.36.5
-2026-10-22T01:42:21.6253330Z [38;5;243m------------------------------[0m
-2026-10-28T01:58:38.8907693Z [38;5;9m• [FAILED] [2.198 seconds][0m
-2026-10-28T01:58:38.8918890Z [0mVirtual Cluster Instance Deletion [38;5;243mVirtual Cluster Instance Deletion Prevention Lifecycle [38;5;9m[1m[It] should allow deletion after removing all prevention[0m [38;5;204m[feature: deletion, nightly][0m
-2026-10-28T01:58:38.8922164Z [38;5;243m/home/runner/work/loft-enterprise/loft-enterprise/e2e/test_features/deletion/deletion.go:228[0m
-2026-10-28T01:58:38.8923116Z 
-2026-10-28T01:58:38.8924988Z ##[group]Timeline
-2026-10-28T01:58:38.8927561Z   [38;5;9m[FAILED][0m in [It] - /home/runner/work/loft-enterprise/loft-enterprise/e2e/test_features/deletion/deletion.go:239 [38;5;243m@ 10/28/26 01:58:36.744[0m
-2026-10-28T01:58:38.8931001Z   update conflict, retrying: Operation cannot be fulfilled on virtualclusterinstances.management.loft.sh "e2e-deletion-4qgbf": the object has been modified; please apply your changes to the latest version and try again
-2026-10-28T01:58:38.8934286Z   [38;5;9m[FAILED][0m in [DeferCleanup (All)] - /home/runner/work/loft-enterprise/loft-enterprise/e2e/test_features/deletion/deletion.go:140 [38;5;243m@ 10/28/26 01:58:38.777[0m
-2026-10-28T01:58:38.8936517Z ##[endgroup]
-2026-10-28T01:58:38.8936949Z 
-2026-10-28T01:58:38.8937430Z   [38;5;9m[FAILED] Unexpected error:
-2026-10-28T01:58:38.8938091Z       <*errors.StatusError | 0x25d68ef63ae0>: 
-2026-10-28T01:58:38.8939307Z       Operation cannot be fulfilled on virtualclusterinstances.management.loft.sh "e2e-deletion-4qgbf": the object has been modified; please apply your changes to the latest version and try again
-2026-10-28T01:58:38.8941224Z       {
-2026-10-28T01:58:38.8941559Z           ErrStatus: {
-2026-10-28T01:58:38.8942139Z               TypeMeta: {Kind: "", APIVersion: ""},
-2026-10-28T01:58:38.8965494Z [38;5;243m------------------------------[0m
-2026-10-22T01:51:39.0759388Z [38;5;14mS [SKIPPED] [0.000 seconds][0m
-2026-10-22T01:51:39.0761846Z [38;5;14m[1mUsage snapshots [BeforeAll] [38;5;243mTest usage snapshots captures new virtual cluster[0m [38;5;204m[feature: usage-snapshots, core, pr][0m
-2026-10-22T01:51:39.0765225Z   [38;5;14m[BeforeAll][0m [38;5;243m/home/runner/work/loft-enterprise/loft-enterprise/e2e/test_features/usage_snapshots/test_usage_snapshots.go:56[0m
-2026-10-22T01:51:39.0767822Z   [38;5;243m[It] /home/runner/work/loft-enterprise/loft-enterprise/e2e/test_features/usage_snapshots/test_usage_snapshots.go:124[0m
-2026-10-22T01:51:39.0769410Z 
-2026-10-22T01:51:39.0770367Z   [38;5;14m[SKIPPED] skip usage snapshots tests because platform-db is not enabled[0m
-2026-10-22T01:51:39.0775057Z ##[notice]BeforeAll 10/22/26 01:51:39.074
-2026-10-22T01:51:39.0775878Z [38;5;243m------------------------------[0m
-2026-10-28T02:20:09.8014057Z   [38;5;9m[FAIL][0m [0mVirtual Cluster Instance Deletion [38;5;243mVirtual Cluster Instance Deletion Prevention Lifecycle [38;5;9m[1m[It] should allow deletion after removing all prevention[0m [38;5;204m[feature: deletion, nightly][0m
-2026-10-22T02:04:53.7034670Z [38;5;9m[1mSummarizing 1 Failure:[0m
+2026-10-22T01:00:01.1001111Z ##[endgroup]
+2026-10-22T01:00:02.1002222Z [38;5;243m------------------------------[0m
+2026-10-22T01:00:03.1003333Z [38;5;14mS [SKIPPED] [0.001 seconds][0m
+2026-10-22T01:00:04.1004444Z [0mAuto Scaling [38;5;14m[1mwith nodes on Cloud A [BeforeEach] [0mbeing dynamically created [38;5;243mhaving a ready network [0mshould scale a second node once more CPU is needed
+2026-10-22T01:00:05.1005555Z   [38;5;14m[BeforeEach][0m [38;5;243m/home/runner/work/loft-enterprise/loft-enterprise/e2e/test_features/scaling/scaling.go:111[0m
+2026-10-22T01:00:06.1006666Z   [38;5;243m[It] /home/runner/work/loft-enterprise/loft-enterprise/e2e/test_features/scaling/scaling.go:150[0m
+2026-10-22T01:00:07.1007777Z 
+2026-10-22T01:00:08.1008888Z   [38;5;14m[SKIPPED] not yet activated in CI[0m
+2026-10-22T01:00:09.1009999Z ##[notice]BeforeEach 10/22/26 01:00:01.000
+2026-10-22T01:00:10.1011110Z [38;5;243m------------------------------[0m
+2026-10-22T01:00:11.1012221Z ##[endgroup]
+2026-10-22T01:00:12.1013332Z [38;5;243m------------------------------[0m
+2026-10-22T01:00:13.1014443Z [38;5;14mS [SKIPPED] [0.001 seconds][0m
+2026-10-22T01:00:14.1015554Z [0mAuto Scaling [38;5;14m[1mwith nodes on Cloud B [BeforeEach] [0mbeing dynamically created [38;5;243mhaving a ready network [0mshould scale a second node once more CPU is needed
+2026-10-22T01:00:15.1016665Z   [38;5;14m[BeforeEach][0m [38;5;243m/home/runner/work/loft-enterprise/loft-enterprise/e2e/test_features/scaling/scaling.go:222[0m
+2026-10-22T01:00:16.1017776Z   [38;5;243m[It] /home/runner/work/loft-enterprise/loft-enterprise/e2e/test_features/scaling/scaling.go:260[0m
+2026-10-22T01:00:17.1018887Z 
+2026-10-22T01:00:18.1019998Z   [38;5;14m[SKIPPED] not yet activated in CI[0m
+2026-10-22T01:00:19.1021109Z ##[notice]BeforeEach 10/22/26 01:00:01.000
+2026-10-22T01:00:20.1022220Z [38;5;243m------------------------------[0m
+2026-10-22T01:31:21.1023331Z   [1mSTEP:[0m checking the fallback [38;5;243m@ 10/22/26 01:31:51.305[0m
+2026-10-22T01:31:22.1024442Z   [1mSTEP:[0m [AfterAll] skipped [38;5;243m@ 10/22/26 01:31:53.319[0m
+2026-10-22T01:31:23.1025553Z ##[endgroup]
+2026-10-22T01:31:24.1026664Z [38;5;243m------------------------------[0m
+2026-10-22T01:42:25.1027775Z [38;5;9m• [FAILED] [42.131 seconds][0m
+2026-10-22T01:42:26.1028886Z [0mLabel Profiles - Manual joined node convergence [38;5;9m[1m[It] removes only the profile's own keys when the profile is cleared, leaving a hand-set label intact[0m
+2026-10-22T01:42:27.1029997Z [38;5;243m/home/runner/work/loft-enterprise/loft-enterprise/e2e/test_features/label_profiles/convergence.go:445[0m
+2026-10-22T01:42:28.1031108Z 
+2026-10-22T01:42:29.1032219Z ##[group]Timeline
+2026-10-22T01:42:30.1033330Z   [1mSTEP:[0m Creating a label profile [38;5;243m@ 10/22/26 01:41:40.000[0m
+2026-10-22T01:42:31.1034441Z   [1mSTEP:[0m Creating a project [38;5;243m@ 10/22/26 01:41:40.000[0m
+2026-10-22T01:42:32.1035552Z   [1mSTEP:[0m Creating a tenant cluster [38;5;243m@ 10/22/26 01:41:40.000[0m
+2026-10-22T01:42:33.1036663Z   [1mSTEP:[0m Waiting for the tenant cluster to be ready [38;5;243m@ 10/22/26 01:41:40.000[0m
+2026-10-22T01:42:34.1037774Z   [1mSTEP:[0m Requesting the node join command [38;5;243m@ 10/22/26 01:41:40.000[0m
+2026-10-22T01:42:35.1038885Z   [1mSTEP:[0m Joining node np-1 to the tenant cluster [38;5;243m@ 10/22/26 01:41:40.000[0m
+2026-10-22T01:42:36.1039996Z   [1mSTEP:[0m Running the join script on node pod np-1 [38;5;243m@ 10/22/26 01:41:40.000[0m
+2026-10-22T01:42:37.1041107Z   [38;5;9m[FAILED][0m in [It] - /home/runner/work/loft-enterprise/loft-enterprise/e2e/setup/privatenode/bundle.go:107 [38;5;243m@ 10/22/26 01:42:21.453[0m
+2026-10-22T01:42:38.1042218Z ##[endgroup]
+2026-10-22T01:42:39.1043329Z 
+2026-10-22T01:42:40.1044440Z   [38;5;9m[FAILED] join script exited 1
+2026-10-22T01:42:41.1045551Z   Preparing the node...
+2026-10-22T01:42:42.1046662Z   Kubernetes version: v1.0.0
+2026-10-22T01:42:43.1047773Z [38;5;243m------------------------------[0m
+2026-10-22T01:58:44.1048884Z [38;5;9m• [FAILED] [2.198 seconds][0m
+2026-10-22T01:58:45.1049995Z [0mWidget Deletion [38;5;243mWidget Deletion Prevention Lifecycle [38;5;9m[1m[It] should allow deletion after removing all prevention[0m
+2026-10-22T01:58:46.1051106Z [38;5;243m/home/runner/work/loft-enterprise/loft-enterprise/e2e/test_features/widgets/widgets.go:228[0m
+2026-10-22T01:58:47.1052217Z 
+2026-10-22T01:58:48.1053328Z ##[group]Timeline
+2026-10-22T01:58:49.1054439Z   [38;5;9m[FAILED][0m in [It] - /home/runner/work/loft-enterprise/loft-enterprise/e2e/test_features/widgets/widgets.go:239 [38;5;243m@ 10/22/26 01:58:36.744[0m
+2026-10-22T01:58:50.1055550Z   update conflict, retrying: the object has been modified; please apply your changes to the latest version and try again
+2026-10-22T01:58:51.1056661Z   [38;5;9m[FAILED][0m in [DeferCleanup (All)] - /home/runner/work/loft-enterprise/loft-enterprise/e2e/test_features/widgets/widgets.go:140 [38;5;243m@ 10/22/26 01:58:38.000[0m
+2026-10-22T01:58:52.1057772Z ##[endgroup]
+2026-10-22T01:58:53.1058883Z 
+2026-10-22T01:58:54.1059994Z   [38;5;9m[FAILED] Unexpected error:
+2026-10-22T01:58:55.1061105Z       <*errors.StatusError | 0x1>: 
+2026-10-22T01:58:56.1062216Z       the object has been modified; please apply your changes to the latest version and try again
+2026-10-22T01:58:57.1063327Z       {
+2026-10-22T01:58:58.1064438Z           ErrStatus: {
+2026-10-22T01:58:58.1064438Z               TypeMeta: {Kind: "", APIVersion: ""},
+2026-10-22T01:58:58.1064438Z               ListMeta: {SelfLink: "", ResourceVersion: "", Continue: "", RemainingItemCount: nil},
+2026-10-22T01:58:58.1064438Z               Status: "Failure",
+2026-10-22T01:58:58.1064438Z               Message: "the object has been modified; please apply your changes to the latest version and try again",
+2026-10-22T01:58:58.1064438Z               Reason: "Conflict",
+2026-10-22T01:58:58.1064438Z               Details: {Name: "widget-1", Group: "widgets.example.com", Kind: "widgets", UID: "", Causes: nil, RetryAfterSeconds: 0},
+2026-10-22T01:58:58.1064438Z               Code: 409,
+2026-10-22T01:58:58.1064438Z           },
+2026-10-22T01:58:58.1064438Z       }
+2026-10-22T01:58:58.1064438Z   to be nil
+2026-10-22T01:58:59.1065549Z [38;5;243m------------------------------[0m
+2026-10-22T01:51:00.1066660Z [38;5;14mS [SKIPPED] [0.000 seconds][0m
+2026-10-22T01:51:01.1067771Z [38;5;14m[1mUsage reports [BeforeAll] [38;5;243mTest usage reports captures a new cluster[0m [38;5;204m[feature: usage-reports, core, pr][0m
+2026-10-22T01:51:02.1068882Z   [38;5;14m[BeforeAll][0m [38;5;243m/home/runner/work/loft-enterprise/loft-enterprise/e2e/test_features/usage_reports/usage_reports.go:56[0m
+2026-10-22T01:51:03.1069993Z   [38;5;243m[It] /home/runner/work/loft-enterprise/loft-enterprise/e2e/test_features/usage_reports/usage_reports.go:124[0m
+2026-10-22T01:51:04.1071104Z 
+2026-10-22T01:51:05.1072215Z   [38;5;14m[SKIPPED] skipped because the optional database is not enabled[0m
+2026-10-22T01:51:06.1073326Z ##[notice]BeforeAll 10/22/26 01:51:39.074
+2026-10-22T01:51:07.1074437Z [38;5;243m------------------------------[0m
+2026-10-22T02:20:08.1075548Z   [38;5;9m[FAIL][0m [0mWidget Deletion [38;5;243mWidget Deletion Prevention Lifecycle [38;5;9m[1m[It] should allow deletion after removing all prevention[0m
+2026-10-22T02:04:09.1076659Z [38;5;9m[1mSummarizing 1 Failure:[0m

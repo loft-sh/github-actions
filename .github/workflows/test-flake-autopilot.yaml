@@ -45,6 +45,7 @@ jobs:
 
   smoke:
     name: Call the autopilot workflow (every job skips on a pull request)
+    if: github.event_name == 'pull_request'
     uses: ./.github/workflows/flake-autopilot.yaml
     permissions:
       id-token: write
