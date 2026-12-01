@@ -18,6 +18,7 @@ from collect_nightly import failure_entry, FAIL_STATES, fetch_reports, fetch_run
 from known_issues import BOT_LOGIN
 from rerun_specs import optional_inputs
 from select_groups import ginkgo_filter, group_label, history_marks, names_spec, open_prs, select, spec_for_agent
+from verify_fix import pr_files
 
 GONE_NIGHTS = 3
 EVIDENCE_RUNS = 2
@@ -93,8 +94,20 @@ def pr_status(pr):
     return " ".join(m.group(1).split())[:MAX_STATUS_CHARS] if m else ""
 
 
+def changes_the_code(repo, number, spec):
+    """Whether the merged PR changed the spec's file or any file outside .github/: a PR that only names the spec in
+    its text, such as a CI change that quotes it, fixed nothing. An unreadable file list counts as no fix."""
+    try:
+        files = pr_files(repo, number)
+    except (subprocess.CalledProcessError, ValueError) as e:
+        print(f"::warning::the files of merged PR #{number} could not be read, so it does not count as a fix: {e}", file=sys.stderr)
+        return False
+    return any(f == spec["file"] or not f.startswith(".github/") for f in files)
+
+
 def merged_fixes(repo, ticket_id, spec):
-    """Merged PRs that close the ticket or name the whole spec, by the search index, confirmed on their title or body."""
+    """Merged PRs that close the ticket or name the whole spec, by the search index, confirmed on their title or body
+    and on their files (see changes_the_code)."""
     found = {}
     for term in (ticket_id, spec.get("leaf") or spec["full_name"]):
         query = urllib.parse.quote(f'repo:{repo} is:pr is:merged "{term}"', safe="")
@@ -105,7 +118,9 @@ def merged_fixes(repo, ticket_id, spec):
             continue
         for item in data.get("items") or []:
             text = (item.get("title") or "") + "\n" + (item.get("body") or "")
-            if closes_ticket(text, ticket_id) or names_spec(text, spec["full_name"]):
+            if item["number"] in found or not (closes_ticket(text, ticket_id) or names_spec(text, spec["full_name"])):
+                continue
+            if changes_the_code(repo, item["number"], spec):
                 found[item["number"]] = {"number": item["number"], "url": item.get("html_url"), "title": item.get("title"),
                                          "merged_at": (item.get("pull_request") or {}).get("merged_at") or ""}
     return sorted(found.values(), key=lambda p: p["merged_at"], reverse=True)
