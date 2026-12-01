@@ -64,6 +64,36 @@ func TestResolvedUUIDUsedForMutations(t *testing.T) {
 	}
 }
 
+func TestShippedCommentText(t *testing.T) {
+	var body string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Query     string         `json:"query"`
+			Variables map[string]any `json:"variables"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatal(err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(req.Query, "commentCreate") {
+			body, _ = req.Variables["body"].(string)
+			fmt.Fprint(w, `{"data":{"commentCreate":{"success":true}}}`)
+			return
+		}
+		fmt.Fprint(w, `{"data":{"issue":{"comments":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":""}}}}}`)
+	}))
+	defer server.Close()
+	client := LinearClient{client: graphql.NewClient(server.URL, server.Client()), logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	err := client.MoveIssueToState(context.Background(), false, "eng-1", &IssueDetails{ID: "uuid", StateID: "progress", StateName: "In Progress"}, "released", `Ready "soon"`, "v4.12.8", "2026-11-27", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `Shipped in v4.12.8 (released 2026-11-27). This issue was not in "Ready \"soon\"", so its state was left unchanged. Move it to the released state once all of its work has shipped.`
+	if body != want {
+		t.Errorf("comment = %q, want %q", body, want)
+	}
+}
+
 func TestProcessIssuesContinuesAfterFailure(t *testing.T) {
 	var visited []string
 	failed, err := processIssues([]string{"one", "two", "three"}, func(id string) error {
