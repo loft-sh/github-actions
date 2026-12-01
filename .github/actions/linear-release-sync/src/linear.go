@@ -386,7 +386,7 @@ func (l *LinearClient) MoveIssueToState(ctx context.Context, dryRun bool, issueI
 			return nil
 		}
 		logger.Debug("Issue not ready for release, adding shipped comment", "issueID", issueID, "currentState", issueDetails.StateName)
-		releaseComment = fmt.Sprintf("%s %v (released %v). This issue is not in %q, so it was not moved to the released state.", shippedCommentPrefix, releaseTagName, releaseDate, readyForReleaseStateName)
+		releaseComment = fmt.Sprintf("%s %v (released %v). This issue was not in %q, so its state was left unchanged. Move it to the released state once all of its work has shipped.", shippedCommentPrefix, releaseTagName, releaseDate, readyForReleaseStateName)
 
 	case actionMoveToReleased:
 		// Update issue state to Released

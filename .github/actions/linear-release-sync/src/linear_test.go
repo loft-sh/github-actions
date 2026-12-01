@@ -453,6 +453,12 @@ func TestShippedCommentDedup(t *testing.T) {
 			expected:   true,
 		},
 		{
+			name:       "new shipped comment is deduplicated",
+			comments:   []string{`Shipped in v0.27.0 (released 2025-02-01). This issue was not in "Ready for Release", so its state was left unchanged. Move it to the released state once all of its work has shipped.`},
+			releaseTag: "v0.27.0",
+			expected:   true,
+		},
+		{
 			name:       "shipped comment for a different tag does not match",
 			comments:   []string{"Shipped in v0.27.0 (released 2025-02-01)."},
 			releaseTag: "v0.27.1",
