@@ -489,6 +489,15 @@ def decide_review(event, panel_login, check_name):
     }
 
 
+def focus_hint(specs, limit=8):
+    """A ready `--focus "<regex>"` that selects the specs by name, or "" for none or more than
+    `limit` (a label filter alone serves a long list better). A quote or backtick becomes `.`:
+    the command parser drops outer quotes only when the value has none inside, and the summary
+    shows the value in a code span."""
+    names = list(dict.fromkeys(re.sub(r'["`]', ".", re.escape(s["text"]).replace("\\ ", " ")) for s in specs))
+    return f' --focus "{"|".join(names)}"' if 0 < len(names) <= limit else ""
+
+
 def test_run_pending(added, head, pr_number, test_check, run_hint="/test-e2e <label-filter>"):
     """The `qa-test-run` check-run opened with the panel verdict: green when the PR adds no spec,
     otherwise waiting for an e2e run; `collect_ci` overwrites it with the run's result."""
@@ -500,7 +509,7 @@ def test_run_pending(added, head, pr_number, test_check, run_hint="/test-e2e <la
     lines = "\n".join(f"- {s['path']}:{s['line']} {s['text']}" for s in added)
     return {"check": {"name": test_check, "head_sha": head, "conclusion": "action_required",
                       "title": f"QA test run: {len(added)} new spec(s) wait for `{run_hint}`",
-                      "summary": f"New specs this PR adds:\n\n{lines}\n\nRun `{run_hint}` with a filter covering the listed specs; the "
+                      "summary": f"New specs this PR adds:\n\n{lines}\n\nRun `{run_hint}{focus_hint(added)}` with a filter covering the listed specs; the "
                                  f"check turns green when they ran and passed. {OVERRIDE_HINT}"},
             "request_qa_review": False, "pr_number": pr_number}
 
@@ -747,7 +756,7 @@ def decide_ci(run, pr_number, added, states, test_check="qa-test-run", trees=Non
         return {"skip": "the PR adds no e2e spec"}
     trees = trees or {REPORT_ARTIFACT: ""}
     reported = set(reported) if reported is not None else set(trees)
-    results, lines, bad = dict(known or {}), [], 0
+    results, lines, bad, not_passed = dict(known or {}), [], 0, []
     by_tree = {}
     for s in added:
         by_tree.setdefault(spec_tree(s, trees), []).append(s)
@@ -755,6 +764,7 @@ def decide_ci(run, pr_number, added, states, test_check="qa-test-run", trees=Non
         if artifact in reported:
             results[artifact], tree_lines, tree_bad = grade(run, specs, states)
             bad += tree_bad
+            not_passed += [s for s in specs if spec_state(states, s) != "passed"]
             lines += ([f"{artifact}:"] if len(trees) > 1 else []) + tree_lines
         elif artifact in results:
             lines.append(f"- {artifact}: {results[artifact]} in an earlier run")
@@ -770,7 +780,7 @@ def decide_ci(run, pr_number, added, states, test_check="qa-test-run", trees=Non
         title = (f"QA test run: {bad} new spec(s) did not run or pass" if bad
                  else f"QA test run: new spec(s) for {failed} did not run or pass in an earlier run")
         lines.append("\nA spec that the PR run does not select (a nightly label, another label filter) "
-                     "lands here as skipped or \"did not run\": run it with `/test-e2e <label-filter>` on "
+                     f"lands here as skipped or \"did not run\": run it with `/test-e2e <label-filter>{focus_hint(not_passed)}` on "
                      "the last commit. When `/test-e2e` cannot run it (it needs an environment only the "
                      f"nightly run has), ask QA or a tech lead for an override. {OVERRIDE_HINT} "
                      "For a focused or skipped spec, fix the spec and push.")

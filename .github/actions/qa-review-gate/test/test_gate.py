@@ -2063,7 +2063,7 @@ def test_ci_missing_or_skipped_spec_is_failure_and_names_it():
     assert f"{SNAPSHOT}:11 b (skipped)" in decision["check"]["summary"]
     assert "2 new spec(s)" in decision["check"]["title"]
     # Both ways out: /test-e2e when it can run the spec, an override when it cannot (nightly-only environment).
-    assert "`/test-e2e <label-filter>`" in decision["check"]["summary"] and "/qa-review override" in decision["check"]["summary"]
+    assert '`/test-e2e <label-filter> --focus "b|c"`' in decision["check"]["summary"] and "/qa-review override" in decision["check"]["summary"]
 
 
 @pytest.mark.parametrize("conclusion", ["cancelled", "timed_out", None])
@@ -2161,3 +2161,31 @@ def test_a_fork_pr_check_grades_the_commit_its_run_names(monkeypatch):
     monkeypatch.setattr(gate, "gh_api", lambda args, token, payload=None: run)
     event = {"check_run": {"head_sha": HEAD, "details_url": "https://github.com/o/r/actions/runs/77"}}
     assert gate.run_target(gate.run_of_check(event, "o/r", "tok"), "o/r", "tok") == (HEAD, 9)
+
+
+def test_focus_hint_is_a_regex_that_selects_each_spec_by_name():
+    import re
+    texts = ["follows connectors (API), and no other Secret", 'says "hi" to `x`', "a|b costs $1.50?"]
+    hint = gate.focus_hint([{"text": t} for t in texts] + [{"text": texts[0]}])
+    assert hint.startswith(' --focus "') and hint.endswith('"')
+    focus = hint[len(' --focus "'):-1]
+    assert '"' not in focus and "`" not in focus  # the parser drops the outer quotes; the summary uses a code span
+    assert all(re.search(focus, t) for t in texts)
+    assert not re.search(focus, "follows connectors API and no other Secret")
+    assert focus.count("follows connectors") == 1  # a table entry repeated in the diff is named once
+
+
+def test_focus_hint_is_left_out_for_no_spec_and_for_a_long_list():
+    assert gate.focus_hint([]) == ""
+    assert gate.focus_hint([{"text": f"spec {i}"} for i in range(9)]) == ""
+
+
+def test_pending_and_failed_summaries_carry_the_focus_for_their_specs():
+    added = [{"path": "e2e/a.go", "line": 1, "text": "passes"}, {"path": "e2e/a.go", "line": 5, "text": "is nightly"}]
+    pending = gate.test_run_pending(added, "abc", 7, "qa-test-run")["check"]
+    assert '`/test-e2e <label-filter> --focus "passes|is nightly"`' in pending["summary"]
+    assert pending["title"] == "QA test run: 2 new spec(s) wait for `/test-e2e <label-filter>`"
+    states = {("e2e/a.go", 1): "passed", ("e2e/a.go", 5): "skipped"}
+    failed = gate.decide_ci({"conclusion": "success", "head_sha": "abc"}, 7, added, states)["check"]
+    assert failed["conclusion"] == "failure"
+    assert '`/test-e2e <label-filter> --focus "is nightly"`' in failed["summary"]  # only the spec that did not pass
