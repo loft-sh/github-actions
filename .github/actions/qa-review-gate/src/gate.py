@@ -489,15 +489,6 @@ def decide_review(event, panel_login, check_name):
     }
 
 
-def focus_hint(specs, limit=8):
-    """A ready `--focus "<regex>"` that selects the specs by name, or "" for none or more than
-    `limit` (a label filter alone serves a long list better). A quote or backtick becomes `.`:
-    the command parser drops outer quotes only when the value has none inside, and the summary
-    shows the value in a code span."""
-    names = list(dict.fromkeys(re.sub(r'["`]', ".", re.escape(s["text"]).replace("\\ ", " ")) for s in specs))
-    return f' --focus "{"|".join(names)}"' if 0 < len(names) <= limit else ""
-
-
 def test_run_pending(added, head, pr_number, test_check, run_hint="/test-e2e <label-filter>"):
     """The `qa-test-run` check-run opened with the panel verdict: green when the PR adds no spec,
     otherwise waiting for an e2e run; `collect_ci` overwrites it with the run's result."""
@@ -509,7 +500,7 @@ def test_run_pending(added, head, pr_number, test_check, run_hint="/test-e2e <la
     lines = "\n".join(f"- {s['path']}:{s['line']} {s['text']}" for s in added)
     return {"check": {"name": test_check, "head_sha": head, "conclusion": "action_required",
                       "title": f"QA test run: {len(added)} new spec(s) wait for `{run_hint}`",
-                      "summary": f"New specs this PR adds:\n\n{lines}\n\nRun `{run_hint}{focus_hint(added)}` with a filter covering the listed specs; the "
+                      "summary": f"New specs this PR adds:\n\n{lines}\n\nRun `{run_hint}` with a filter covering the listed specs; the "
                                  f"check turns green when they ran and passed. {OVERRIDE_HINT}"},
             "request_qa_review": False, "pr_number": pr_number}
 
@@ -756,7 +747,7 @@ def decide_ci(run, pr_number, added, states, test_check="qa-test-run", trees=Non
         return {"skip": "the PR adds no e2e spec"}
     trees = trees or {REPORT_ARTIFACT: ""}
     reported = set(reported) if reported is not None else set(trees)
-    results, lines, bad, not_passed = dict(known or {}), [], 0, []
+    results, lines, bad = dict(known or {}), [], 0
     by_tree = {}
     for s in added:
         by_tree.setdefault(spec_tree(s, trees), []).append(s)
@@ -764,7 +755,6 @@ def decide_ci(run, pr_number, added, states, test_check="qa-test-run", trees=Non
         if artifact in reported:
             results[artifact], tree_lines, tree_bad = grade(run, specs, states)
             bad += tree_bad
-            not_passed += [s for s in specs if spec_state(states, s) != "passed"]
             lines += ([f"{artifact}:"] if len(trees) > 1 else []) + tree_lines
         elif artifact in results:
             lines.append(f"- {artifact}: {results[artifact]} in an earlier run")
@@ -780,7 +770,7 @@ def decide_ci(run, pr_number, added, states, test_check="qa-test-run", trees=Non
         title = (f"QA test run: {bad} new spec(s) did not run or pass" if bad
                  else f"QA test run: new spec(s) for {failed} did not run or pass in an earlier run")
         lines.append("\nA spec that the PR run does not select (a nightly label, another label filter) "
-                     f"lands here as skipped or \"did not run\": run it with `/test-e2e <label-filter>{focus_hint(not_passed)}` on "
+                     "lands here as skipped or \"did not run\": run it with `/test-e2e <label-filter>` on "
                      "the last commit. When `/test-e2e` cannot run it (it needs an environment only the "
                      f"nightly run has), ask QA or a tech lead for an override. {OVERRIDE_HINT} "
                      "For a focused or skipped spec, fix the spec and push.")
@@ -1029,6 +1019,46 @@ def team_member(login, teams, org_token):
         if state == "active":
             return True
     return False
+
+
+# Who may run `/test-e2e`: the list of comment-triggered-check.
+COMMAND_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
+# The Checks API takes 65535 characters; `apply` adds a line about the commit after this.
+SUMMARY_ROOM = 60000
+
+
+def last_command(comments, command="/test-e2e", limit=300):
+    """The newest `/test-e2e <arguments>` a repository member commented, or "". Read as the
+    command reads it: the first line of the comment only. A line with a backtick or longer
+    than `limit` is left out, because the summary shows the command in a code span."""
+    for comment in reversed(comments):
+        line = (comment.get("body") or "").split("\n")[0].strip()
+        if (comment.get("author_association") in COMMAND_ASSOCIATIONS
+                and line.startswith((command + " ", command + "\t"))
+                and "`" not in line and len(line) <= limit):
+            return line
+    return ""
+
+
+def add_last_command(decision, repo, token, test_check):
+    """Add the PR's last `/test-e2e` command to a `qa-test-run` check that is not green: a new
+    commit resets the check, and the author would otherwise build the same command again.
+    A person selected that command, so the gate repeats it and builds none of its own.
+    Best effort: when the comments cannot be read the check stays as it is."""
+    check = next((c for c in decision.get("checks") or [decision.get("check") or {}]
+                  if c.get("name") == test_check and c.get("conclusion") in ("action_required", "failure")), None)
+    if not check or not decision.get("pr_number"):
+        return
+    try:
+        pages = gh_api([f"repos/{repo}/issues/{decision['pr_number']}/comments?per_page=100", "--paginate", "--slurp"], token)
+    except GateError as error:
+        print(f"::notice::qa-review-gate: could not read the PR comments for the last /test-e2e command: {error}")
+        return
+    command = last_command([c for page in pages or [] for c in page])
+    note = (f"\n\nThe last `/test-e2e` command on this PR was `{command}`. Check that it selects the specs "
+            "above, then comment it again to run them on this commit.")
+    if command and len(check.get("summary", "")) + len(note) <= SUMMARY_ROOM:
+        check["summary"] = check.get("summary", "") + note
 
 
 def gh_api(args, token, payload=None):
@@ -1319,6 +1349,7 @@ def main():
             reply(repo, decision["pr_number"], f"the comment did nothing: {decision['skip']}.", token)
         return 0
     qa_team, run_url = os.environ.get("INPUT_QA_TEAM", ""), os.environ.get("INPUT_RUN_URL", "")
+    add_last_command(decision, repo, token, test_check)
     head = apply(decision, repo, token, qa_team, run_url, panel_login)
     for check in decision.get("checks") or [decision["check"]] if head else []:
         print(f"qa-review-gate: {check['name']} -> {check['conclusion']} on {head[:7]}")

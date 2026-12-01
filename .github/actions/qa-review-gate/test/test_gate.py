@@ -2063,7 +2063,7 @@ def test_ci_missing_or_skipped_spec_is_failure_and_names_it():
     assert f"{SNAPSHOT}:11 b (skipped)" in decision["check"]["summary"]
     assert "2 new spec(s)" in decision["check"]["title"]
     # Both ways out: /test-e2e when it can run the spec, an override when it cannot (nightly-only environment).
-    assert '`/test-e2e <label-filter> --focus "b|c"`' in decision["check"]["summary"] and "/qa-review override" in decision["check"]["summary"]
+    assert "`/test-e2e <label-filter>`" in decision["check"]["summary"] and "/qa-review override" in decision["check"]["summary"]
 
 
 @pytest.mark.parametrize("conclusion", ["cancelled", "timed_out", None])
@@ -2163,29 +2163,86 @@ def test_a_fork_pr_check_grades_the_commit_its_run_names(monkeypatch):
     assert gate.run_target(gate.run_of_check(event, "o/r", "tok"), "o/r", "tok") == (HEAD, 9)
 
 
-def test_focus_hint_is_a_regex_that_selects_each_spec_by_name():
-    import re
-    texts = ["follows connectors (API), and no other Secret", 'says "hi" to `x`', "a|b costs $1.50?"]
-    hint = gate.focus_hint([{"text": t} for t in texts] + [{"text": texts[0]}])
-    assert hint.startswith(' --focus "') and hint.endswith('"')
-    focus = hint[len(' --focus "'):-1]
-    assert '"' not in focus and "`" not in focus  # the parser drops the outer quotes; the summary uses a code span
-    assert all(re.search(focus, t) for t in texts)
-    assert not re.search(focus, "follows connectors API and no other Secret")
-    assert focus.count("follows connectors") == 1  # a table entry repeated in the diff is named once
+def comment(body, association="MEMBER"):
+    return {"body": body, "author_association": association}
 
 
-def test_focus_hint_is_left_out_for_no_spec_and_for_a_long_list():
-    assert gate.focus_hint([]) == ""
-    assert gate.focus_hint([{"text": f"spec {i}"} for i in range(9)]) == ""
+def test_last_command_is_the_newest_first_line_a_member_commented():
+    comments = [comment("/test-e2e old"),
+                comment('/test-e2e feature: connector --focus "connector watch"\r\n\nsecond line'),
+                comment("/test-e2e outsider", "CONTRIBUTOR"),
+                comment("we should run /test-e2e snapshots here"),
+                comment("/test-e2e"),
+                comment("/test-e2e-other x"),
+                comment("/test-e2e `code`"),
+                comment("/test-e2e " + "x" * 300)]
+    assert gate.last_command(comments) == '/test-e2e feature: connector --focus "connector watch"'
+    assert gate.last_command([comment("/test-e2e x", "NONE"), comment(None)]) == ""
 
 
-def test_pending_and_failed_summaries_carry_the_focus_for_their_specs():
-    added = [{"path": "e2e/a.go", "line": 1, "text": "passes"}, {"path": "e2e/a.go", "line": 5, "text": "is nightly"}]
-    pending = gate.test_run_pending(added, "abc", 7, "qa-test-run")["check"]
-    assert '`/test-e2e <label-filter> --focus "passes|is nightly"`' in pending["summary"]
-    assert pending["title"] == "QA test run: 2 new spec(s) wait for `/test-e2e <label-filter>`"
-    states = {("e2e/a.go", 1): "passed", ("e2e/a.go", 5): "skipped"}
-    failed = gate.decide_ci({"conclusion": "success", "head_sha": "abc"}, 7, added, states)["check"]
-    assert failed["conclusion"] == "failure"
-    assert '`/test-e2e <label-filter> --focus "is nightly"`' in failed["summary"]  # only the spec that did not pass
+def pending_check(conclusion="action_required", summary="New specs this PR adds:"):
+    return {"check": {"name": "qa-test-run", "head_sha": "abc", "conclusion": conclusion, "summary": summary},
+            "pr_number": 7}
+
+
+def test_add_last_command_extends_a_test_run_check_that_is_not_green(monkeypatch):
+    calls = []
+    def api(args, token, payload=None):
+        calls.append(args[0])
+        return [[comment("/test-e2e first")], [comment("/test-e2e nightly && connector")]]
+    monkeypatch.setattr(gate, "gh_api", api)
+    for conclusion in ("action_required", "failure"):
+        decision = pending_check(conclusion)
+        gate.add_last_command(decision, "o/r", "tok", "qa-test-run")
+        assert "was `/test-e2e nightly && connector`" in decision["check"]["summary"]
+    assert calls == ["repos/o/r/issues/7/comments?per_page=100"] * 2
+    both = {"checks": [{"name": "qa-review", "conclusion": "failure", "summary": "r"},
+                       pending_check()["check"]], "pr_number": 7}
+    gate.add_last_command(both, "o/r", "tok", "qa-test-run")
+    assert both["checks"][0]["summary"] == "r" and "/test-e2e nightly" in both["checks"][1]["summary"]
+
+
+def test_add_last_command_leaves_the_check_alone_when_there_is_nothing_safe_to_add(monkeypatch, capsys):
+    monkeypatch.setattr(gate, "gh_api", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no lookup")))
+    green, no_pr = pending_check("success"), {"check": pending_check()["check"]}
+    gate.add_last_command(green, "o/r", "tok", "qa-test-run")
+    gate.add_last_command(no_pr, "o/r", "tok", "qa-test-run")
+    assert green["check"]["summary"] == no_pr["check"]["summary"] == "New specs this PR adds:"
+    monkeypatch.setattr(gate, "gh_api", lambda *a, **k: [[comment("/test-e2e x")]])
+    full = pending_check(summary="s" * gate.SUMMARY_ROOM)  # the Checks API rejects a longer summary
+    gate.add_last_command(full, "o/r", "tok", "qa-test-run")
+    assert full["check"]["summary"] == "s" * gate.SUMMARY_ROOM
+    monkeypatch.setattr(gate, "gh_api", lambda *a, **k: [[comment("no command here")]])
+    none = pending_check()
+    gate.add_last_command(none, "o/r", "tok", "qa-test-run")
+    assert none["check"]["summary"] == "New specs this PR adds:"
+    def broken(*a, **k):
+        raise gate.GateError("boom")
+    monkeypatch.setattr(gate, "gh_api", broken)
+    unread = pending_check()
+    gate.add_last_command(unread, "o/r", "tok", "qa-test-run")
+    assert unread["check"]["summary"] == "New specs this PR adds:"
+    assert "could not read the PR comments" in capsys.readouterr().out
+
+
+def test_main_adds_the_last_command_before_it_writes_the_checks(tmp_path, monkeypatch):
+    event, files = human_pr_event(["docs/README.md"])
+    event_file = tmp_path / "event.json"
+    event_file.write_text(json.dumps(event))
+    for key, value in {"INPUT_MODE": "bot", "GITHUB_EVENT_PATH": str(event_file), "GITHUB_REPOSITORY": "o/r",
+                       "INPUT_GITHUB_TOKEN": "tok"}.items():
+        monkeypatch.setenv(key, value)
+    order = []
+    def api(args, token, payload=None):
+        if "/compare/" in args[0]:
+            return {"files": [{"filename": f} for f in files]}
+        if args[0] == "repos/o/r/pulls/12":
+            return {"number": 12, "base": {"ref": "main", "sha": BASE}, "head": {"sha": HEAD}}
+        if payload is not None:
+            order.append("write")
+            return {"id": 1}
+        return {}
+    monkeypatch.setattr(gate, "gh_api", api)
+    monkeypatch.setattr(gate, "add_last_command", lambda decision, repo, token, test_check: order.append((repo, test_check)))
+    assert gate.main() == 0
+    assert order[0] == ("o/r", "qa-test-run") and "write" in order[1:]
