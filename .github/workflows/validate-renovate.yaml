@@ -16,14 +16,23 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Prepare Git authentication
+        id: git-auth
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          basic=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          echo "::add-mask::$basic"
+          echo "header=AUTHORIZATION: basic $basic" >> "$GITHUB_OUTPUT"
+
       - name: Get changed Renovate config files
         id: changed-files
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
-        # Push events use git fetch, while checkout deliberately leaves no credentials.
+        # Push and merge group events use git fetch; checkout leaves no credentials.
         env:
           GIT_CONFIG_COUNT: 1
           GIT_CONFIG_KEY_0: http.https://github.com/.extraheader
-          GIT_CONFIG_VALUE_0: 'AUTHORIZATION: bearer ${{ github.token }}'
+          GIT_CONFIG_VALUE_0: ${{ steps.git-auth.outputs.header }}
         with:
           filters: |
             renovate:
