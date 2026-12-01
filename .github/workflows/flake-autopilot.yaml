@@ -1,0 +1,692 @@
+---
+# After a failed nightly e2e run on main: classify the failed specs and hand them to the QA flake fixer agent.
+# Design: Linear doc "Flake Autopilot — Phase 1 POC" (ENGQA-1959). Only runs from main can sign in, so test after merge with run-id.
+# A reusable workflow: the caller keeps the `workflow_run` and `workflow_dispatch` triggers and passes its repository's settings.
+name: Flake autopilot
+
+on:
+  workflow_call:
+    inputs:
+      run-id:
+        description: "Id of a failed nightly run to process (the number in its URL): on main, or on a release branch or one of its tags for a triage without a fix. Empty when the caller runs after a nightly"
+        required: false
+        default: ""
+        type: string
+      ref:
+        description: "Release branch or tag whose newest nightly run to triage, for example v5.0.0-rc.7: no fix PR, no ticket, no reruns"
+        required: false
+        default: ""
+        type: string
+      issue-id:
+        description: "Linear ticket of a flaky test to check instead of a run, for example ENGQA-1392"
+        required: false
+        default: ""
+        type: string
+      requester:
+        description: "Linear user id of the person who asked on the ticket; the answer on the ticket mentions them"
+        required: false
+        default: ""
+        type: string
+      skip-reruns:
+        description: "Skip the fresh-cluster reruns of the failed specs (replays of old runs)"
+        required: false
+        type: boolean
+        default: false
+      nightly-workflow:
+        description: "Name of the nightly e2e workflow whose failed runs are processed"
+        required: false
+        default: "E2E Ginkgo nightly tests"
+        type: string
+      nightly-workflow-file:
+        description: "File name of that workflow"
+        required: false
+        default: "e2e-ginkgo-nightly.yaml"
+        type: string
+      report-artifact:
+        description: "Name of the Ginkgo report artifact the nightly uploads"
+        required: false
+        default: "ginkgo-report"
+        type: string
+      e2e-workflow:
+        description: "File name of the e2e workflow the reruns and the verification dispatch"
+        required: false
+        default: "e2e-ginkgo.yaml"
+        type: string
+      e2e-optional-inputs:
+        description: "Dispatch inputs that e2e workflow takes beyond ginkgo-label, ginkgo-focus, head-sha and concurrency-key; run-label is required for a rerun"
+        required: false
+        default: "ginkgo-repeat,use-license-server,arch,compose-with-pr,run-label"
+        type: string
+      ignored-labels:
+        description: "Comma-separated labels that never decide a group, on top of the built-in ones"
+        required: false
+        default: ""
+        type: string
+      ignored-label-prefixes:
+        description: "Comma-separated label prefixes (such as `cluster:`) that never decide a group"
+        required: false
+        default: ""
+        type: string
+      lint:
+        description: "Path of the flake lint script in the repository"
+        required: false
+        default: "hack/flake-lint.sh"
+        type: string
+      release-branches:
+        description: "Comma-separated release branches whose nightlies can be triaged"
+        required: false
+        default: ""
+        type: string
+      slack-channel:
+        description: "Slack channel the nightly's alert lands in; the report is a reply in that thread"
+        required: false
+        default: ""
+        type: string
+      slack-qa-group:
+        description: "Slack user group of the QA team"
+        required: false
+        default: ""
+        type: string
+      slack-team-groups:
+        description: "JSON object from Linear team key to Slack user group"
+        required: false
+        default: ""
+        type: string
+      anthropic-federation-rule-id:
+        description: "Workload identity federation rule that signs the repository into the agents' workspace"
+        required: true
+        type: string
+      anthropic-service-account-id:
+        description: "Service account of that rule"
+        required: true
+        type: string
+      anthropic-organization-id:
+        description: "Anthropic organization of the workspace"
+        required: true
+        type: string
+      anthropic-workspace-id:
+        description: "Workspace the agents are deployed in"
+        required: true
+        type: string
+      vault-id:
+        description: "Vault that holds this repository's GitHub MCP credential"
+        required: true
+        type: string
+      github-app-id:
+        description: "GitHub App the agent writes with"
+        required: true
+        type: string
+      github-app-installation-id:
+        description: "Installation of that App on this repository"
+        required: true
+        type: string
+    secrets:
+      qa-gh-app-private-key:
+        description: "Private key of the GitHub App"
+        required: true
+      qa-bot-client-id:
+        description: "Linear OAuth client id of the QA bot; without it the Linear steps run dry"
+        required: false
+      qa-bot-client-secret:
+        description: "Linear OAuth client secret of the QA bot"
+        required: false
+      linear-token:
+        description: "Linear API token for the ticket lookups"
+        required: false
+      slack-bot-token:
+        description: "Slack bot token for the nightly's alert channel"
+        required: false
+
+env:
+  FLAKE_AUTOPILOT_NIGHTLY_WORKFLOW: ${{ inputs.nightly-workflow }}
+  FLAKE_AUTOPILOT_NIGHTLY_WORKFLOW_FILE: ${{ inputs.nightly-workflow-file }}
+  FLAKE_AUTOPILOT_REPORT_ARTIFACT: ${{ inputs.report-artifact }}
+  FLAKE_AUTOPILOT_E2E_WORKFLOW: ${{ inputs.e2e-workflow }}
+  FLAKE_AUTOPILOT_E2E_OPTIONAL_INPUTS: ${{ inputs.e2e-optional-inputs }}
+  FLAKE_AUTOPILOT_IGNORED_LABELS: ${{ inputs.ignored-labels }}
+  FLAKE_AUTOPILOT_IGNORED_LABEL_PREFIXES: ${{ inputs.ignored-label-prefixes }}
+  FLAKE_AUTOPILOT_LINT: ${{ inputs.lint }}
+
+concurrency:
+  group: flake-autopilot-${{ inputs.issue-id || inputs.run-id || inputs.ref || github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  select:
+    name: Read the nightly report
+    # The event also fires for green and for hand-dispatched nightlies; only failed scheduled ones proceed.
+    if: >-
+      github.repository_owner == 'loft-sh' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch) ||
+      (github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.event == 'schedule' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      id-token: write
+      contents: read
+      actions: read
+      pull-requests: read
+    env:
+      ANTHROPIC_FEDERATION_RULE_ID: ${{ inputs.anthropic-federation-rule-id }}
+      ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ inputs.anthropic-service-account-id }}
+      ANTHROPIC_ORGANIZATION_ID: ${{ inputs.anthropic-organization-id }}
+      ANTHROPIC_WORKSPACE_ID: ${{ inputs.anthropic-workspace-id }}
+    outputs:
+      group-count: ${{ steps.select.outputs.group-count || steps.ticket-group.outputs.group-count || '0' }}
+      groups: ${{ steps.select.outputs.groups || steps.ticket-group.outputs.groups || '[]' }}
+      report-found: ${{ steps.report.outputs.report-found || 'false' }}
+      release: ${{ steps.report.outputs.release-branch || '' }}
+      ticket-found: ${{ steps.ticket.outputs.ticket-found || 'false' }}
+      spec-status: ${{ steps.pick.outputs.spec-status || steps.ticket.outputs.spec-status || '' }}
+      verdict: ${{ steps.ticket-group.outputs.verdict || '' }}
+      ticket-in-progress: ${{ steps.ticket-start.outputs.in-progress || 'false' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: loft-sh/github-actions/.github/actions/flake-autopilot@flake-autopilot/v1 # zizmor: ignore[unpinned-uses]
+
+      - name: Check that the dispatch names one of a run, a ticket and a release ref
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          RUN_ID: ${{ inputs.run-id }}
+          ISSUE_ID: ${{ inputs.issue-id }}
+          REF: ${{ inputs.ref }}
+        run: |
+          set=0
+          for value in "$RUN_ID" "$ISSUE_ID" "$REF"; do
+            if [[ -n "$value" ]]; then set=$((set + 1)); fi
+          done
+          if [[ "$set" != 1 ]]; then
+            echo "::error::set exactly one of run-id, issue-id and ref"
+            exit 1
+          fi
+
+      - name: Resolve the nightly run and download its Ginkgo report
+        if: inputs.issue-id == ''
+        id: report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run-id || github.event.workflow_run.id }}
+          REF: ${{ inputs.ref }}
+          FLAKE_AUTOPILOT_RELEASE_BRANCHES: ${{ inputs.release-branches }}
+          REPORT_DIR: ${{ runner.temp }}/flake-autopilot
+          ALLOW_DISPATCHED: ${{ github.event_name == 'workflow_dispatch' }}
+        run: bash "$AUTOPILOT/fetch-report.sh"
+
+      # Verdict per spec from its state in the last 14 nightlies: broken, flaky or new.
+      - name: Classify the failed specs against the last 14 nightlies
+        if: steps.report.outputs.report-found == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ steps.report.outputs.run-id }}
+          REPORT_PATH: ${{ steps.report.outputs.report-path }}
+          REF_NAME: ${{ steps.report.outputs.ref-name }}
+          RELEASE_BRANCH: ${{ steps.report.outputs.release-branch }}
+          WORK_DIR: ${{ runner.temp }}/flake-autopilot
+        run: python3 "$AUTOPILOT/scripts/collect_nightly.py" --repo "$GITHUB_REPOSITORY" --run-id "$RUN_ID" --latest-report "$REPORT_PATH" --release-ref "$REF_NAME" --release-branch "$RELEASE_BRANCH" --out "$WORK_DIR/nightly.json"
+
+      # One group per feature label, at most five a night, none whose spec an open PR already names; more than eight failed specs means infra and stops.
+      - name: Group the failed specs by feature and pick the groups to fix
+        if: steps.report.outputs.report-found == 'true'
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORK_DIR: ${{ runner.temp }}/flake-autopilot
+        run: python3 "$AUTOPILOT/scripts/select_groups.py" --repo "$GITHUB_REPOSITORY" --nightly "$WORK_DIR/nightly.json" --out "$WORK_DIR/groups.json" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Look up the tickets in every team and state and the earlier bot PRs that name the selected specs
+        if: steps.report.outputs.report-found == 'true'
+        continue-on-error: true
+        timeout-minutes: 4
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_BOT_CLIENT_ID: ${{ secrets.qa-bot-client-id }}
+          QA_BOT_CLIENT_SECRET: ${{ secrets.qa-bot-client-secret }}
+          LINEAR_TOKEN: ${{ secrets.linear-token }}
+          WORK_DIR: ${{ runner.temp }}/flake-autopilot
+        run: python3 "$AUTOPILOT/scripts/known_issues.py" --repo "$GITHUB_REPOSITORY" --groups "$WORK_DIR/groups.json" --out "$WORK_DIR/known.json" --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the classification, the selection and what already exists for the specs
+        if: steps.report.outputs.report-found == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: flake-autopilot-input
+          path: |
+            ${{ runner.temp }}/flake-autopilot/nightly.json
+            ${{ runner.temp }}/flake-autopilot/groups.json
+            ${{ runner.temp }}/flake-autopilot/known.json
+          retention-days: 14
+          overwrite: true
+
+      - name: Read the ticket and look for its test in the last 30 nightlies
+        if: inputs.issue-id != ''
+        id: ticket
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_BOT_CLIENT_ID: ${{ secrets.qa-bot-client-id }}
+          QA_BOT_CLIENT_SECRET: ${{ secrets.qa-bot-client-secret }}
+          LINEAR_TOKEN: ${{ secrets.linear-token }}
+          ISSUE_ID: ${{ inputs.issue-id }}
+          REQUESTER: ${{ inputs.requester }}
+          WORK_DIR: ${{ runner.temp }}/flake-autopilot
+        run: python3 "$AUTOPILOT/scripts/ticket_spec.py" --repo "$GITHUB_REPOSITORY" --issue-id "$ISSUE_ID" --requester "$REQUESTER" --runs 30 --out "$WORK_DIR/ticket.json" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Build the question for the fixer when the ticket fits several specs
+        if: steps.ticket.outputs.spec-status == 'many'
+        id: pick-input
+        continue-on-error: true
+        env:
+          HEAD_SHA: ${{ github.sha }}
+          WORK_DIR: ${{ runner.temp }}/flake-autopilot
+        run: python3 "$AUTOPILOT/scripts/ticket_pick.py" --ticket "$WORK_DIR/ticket.json" --head-sha "$HEAD_SHA" --out "$WORK_DIR/pick-input.json" --github-output "$GITHUB_OUTPUT"
+
+      - name: Keep a fresh identity token for the QA Team workspace
+        if: steps.pick-input.outputs.ask == 'true'
+        continue-on-error: true
+        env:
+          TOKEN_FILE: ${{ runner.temp }}/anthropic-identity-token
+        run: | # zizmor: ignore[github-env]
+          ONCE=true bash "$AUTOPILOT/refresh-token.sh"
+          nohup bash "$AUTOPILOT/refresh-token.sh" >"$RUNNER_TEMP/identity-token-refresh.log" 2>&1 &
+          echo "ANTHROPIC_IDENTITY_TOKEN_FILE=$TOKEN_FILE" >>"$GITHUB_ENV"
+
+      - name: Ask the flake fixer which spec the ticket means
+        if: steps.pick-input.outputs.ask == 'true'
+        id: pick-agent
+        continue-on-error: true
+        uses: loft-sh/github-actions/.github/actions/ai-step@ai-step/v1 # zizmor: ignore[unpinned-uses]
+        with:
+          provider: anthropic
+          agent: qa-team-flake-fixer-picker
+          vault-id: ${{ inputs.vault-id }}
+          github-app-id: ${{ inputs.github-app-id }}
+          github-app-installation-id: ${{ inputs.github-app-installation-id }}
+          github-app-private-key: ${{ secrets.qa-gh-app-private-key }} # zizmor: ignore[secrets-outside-env]
+          github-app-repository: ${{ github.repository }}
+          session-timeout-seconds: "600"
+          log-output: "false"
+          prompt: ${{ steps.pick-input.outputs.prompt }}
+          input-file: ${{ steps.pick-input.outputs.input-file }}
+          output-schema: ${{ steps.pick-input.outputs.schema }}
+
+      - name: Stop the identity token refresh loop
+        if: ${{ always() && steps.pick-input.outputs.ask == 'true' }}
+        env:
+          TOKEN_FILE: ${{ runner.temp }}/anthropic-identity-token
+        run: |
+          if [[ -f "$TOKEN_FILE.pid" ]]; then
+            kill "$(cat "$TOKEN_FILE.pid")" 2>/dev/null || true
+          fi
+          rm -f "$TOKEN_FILE" "$TOKEN_FILE.tmp" "$TOKEN_FILE.pid"
+          grep -v "^::add-mask::" "$RUNNER_TEMP/identity-token-refresh.log" 2>/dev/null || true
+
+      - name: Take the fixer's pick
+        if: steps.pick-input.outputs.ask == 'true'
+        id: pick
+        continue-on-error: true
+        env:
+          AGENT_CONCLUSION: ${{ steps.pick-agent.outputs.conclusion }}
+          AGENT_REASON: ${{ steps.pick-agent.outputs.reason }}
+          AGENT_RESULT_FILE: ${{ steps.pick-agent.outputs.result-file }}
+          WORK_DIR: ${{ runner.temp }}/flake-autopilot
+        run: python3 "$AUTOPILOT/scripts/ticket_pick.py" --ticket "$WORK_DIR/ticket.json" --apply --conclusion "$AGENT_CONCLUSION" --reason "$AGENT_REASON" --result-file "$AGENT_RESULT_FILE" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Decide whether the ticket still holds and build its group
+        if: steps.ticket.outputs.ticket-found == 'true'
+        id: ticket-group
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.sha }}
+          WORK_DIR: ${{ runner.temp }}/flake-autopilot
+        run: python3 "$AUTOPILOT/scripts/ticket_group.py" --repo "$GITHUB_REPOSITORY" --ticket "$WORK_DIR/ticket.json" --head-sha "$HEAD_SHA" --root "$GITHUB_WORKSPACE" --out-nightly "$WORK_DIR/nightly.json" --out-groups "$WORK_DIR/groups.json" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Look up the tickets in every team and state and the earlier bot PRs for the ticket's specs
+        if: steps.ticket-group.outputs.verdict == 'active' && steps.ticket-group.outputs.group-count > 0
+        continue-on-error: true
+        timeout-minutes: 4
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_BOT_CLIENT_ID: ${{ secrets.qa-bot-client-id }}
+          QA_BOT_CLIENT_SECRET: ${{ secrets.qa-bot-client-secret }}
+          LINEAR_TOKEN: ${{ secrets.linear-token }}
+          WORK_DIR: ${{ runner.temp }}/flake-autopilot
+        run: python3 "$AUTOPILOT/scripts/known_issues.py" --repo "$GITHUB_REPOSITORY" --groups "$WORK_DIR/groups.json" --ticket "$WORK_DIR/ticket.json" --out "$WORK_DIR/known.json" --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Move the ticket to In Progress while the fixer works on it
+        if: steps.ticket-group.outputs.verdict == 'active' && steps.ticket-group.outputs.group-count > 0
+        id: ticket-start
+        continue-on-error: true
+        env:
+          QA_BOT_CLIENT_ID: ${{ secrets.qa-bot-client-id }}
+          QA_BOT_CLIENT_SECRET: ${{ secrets.qa-bot-client-secret }}
+          DRY_RUN: ${{ secrets.qa-bot-client-secret == '' }}
+          WORK_DIR: ${{ runner.temp }}/flake-autopilot
+        run: |
+          args=()
+          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          python3 "$AUTOPILOT/scripts/linear_ticket.py" --start "$WORK_DIR/ticket.json" --out "$WORK_DIR/started.json" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY" "${args[@]}"
+
+      - name: Keep the ticket, its verdict and its group
+        if: steps.ticket.outputs.ticket-found == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: flake-autopilot-input
+          path: |
+            ${{ runner.temp }}/flake-autopilot/ticket.json
+            ${{ runner.temp }}/flake-autopilot/nightly.json
+            ${{ runner.temp }}/flake-autopilot/groups.json
+            ${{ runner.temp }}/flake-autopilot/known.json
+          retention-days: 14
+          overwrite: true
+
+  # When the history has no evidence, a group's failed specs run again on fresh clusters at the nightly's
+  # commit (0, 1 or 2 runs by the plan), so the agent sees whether the failure reproduces before it decides.
+  # In ticket mode a quiet spec runs here too, at main's head with an extra pass per run, on the runner the
+  # nightlies used; the ticket-verdict job reads the results.
+  rerun:
+    name: "Rerun: ${{ matrix.group.label }}"
+    needs: select
+    if: needs.select.outputs.group-count > 0 && !inputs.skip-reruns && needs.select.outputs.release == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 140
+    permissions:
+      contents: read
+      actions: write
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        group: ${{ fromJSON(needs.select.outputs.groups) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: loft-sh/github-actions/.github/actions/flake-autopilot@flake-autopilot/v1 # zizmor: ignore[unpinned-uses]
+
+      - name: Fetch the classification written by the select job
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: flake-autopilot-input
+          path: ${{ runner.temp }}/flake-autopilot
+
+      - name: Rerun the failed specs on fresh clusters as the history plan says
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GROUP_JSON: ${{ toJSON(matrix.group) }}
+          WORK_DIR: ${{ runner.temp }}/flake-autopilot
+        run: python3 "$AUTOPILOT/scripts/rerun_specs.py" --repo "$GITHUB_REPOSITORY" --group-json "$GROUP_JSON" --nightly "$WORK_DIR/nightly.json" --wait-min 90 --out "$WORK_DIR/reruns.json" --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the rerun results
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: flake-autopilot-reruns-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/flake-autopilot/reruns.json
+          if-no-files-found: ignore
+          retention-days: 14
+          overwrite: true
+
+  # Keyless sign-in to the QA Team workspace (DEVOPS-1724): no environment key and no ANTHROPIC_API_KEY, both break federation.
+  # The agent's answer is read as data by a script and never reaches a shell command.
+  fix:
+    name: "Flake fixer: ${{ matrix.group.spec || matrix.group.label }}"
+    needs: [select, rerun]
+    # A rerun leg that failed or ran out of time must not skip the fix legs; only a cancelled workflow does.
+    if: ${{ !cancelled() && needs.select.outputs.group-count > 0 && (needs.select.outputs.ticket-found != 'true' || needs.select.outputs.verdict == 'active') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      id-token: write
+      contents: read
+      actions: write
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        group: ${{ fromJSON(needs.select.outputs.groups) }}
+    env:
+      ANTHROPIC_FEDERATION_RULE_ID: ${{ inputs.anthropic-federation-rule-id }}
+      ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ inputs.anthropic-service-account-id }}
+      ANTHROPIC_ORGANIZATION_ID: ${{ inputs.anthropic-organization-id }}
+      ANTHROPIC_WORKSPACE_ID: ${{ inputs.anthropic-workspace-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: loft-sh/github-actions/.github/actions/flake-autopilot@flake-autopilot/v1 # zizmor: ignore[unpinned-uses]
+
+      - name: Fetch the classification written by the select job
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: flake-autopilot-input
+          path: ${{ runner.temp }}/flake-autopilot
+
+      - name: Fetch this group's rerun results
+        if: needs.rerun.result != 'skipped'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: flake-autopilot-reruns-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/flake-autopilot
+
+      - name: Build the agent input with the job log lines of each failed spec
+        id: input
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GROUP_JSON: ${{ toJSON(matrix.group) }}
+          RERUNS_SKIPPED: ${{ inputs.skip-reruns }}
+          WORK_DIR: ${{ runner.temp }}/flake-autopilot
+        run: python3 "$AUTOPILOT/scripts/agent_input.py" --group-json "$GROUP_JSON" --nightly "$WORK_DIR/nightly.json" --reruns "$WORK_DIR/reruns.json" --reruns-skipped "$RERUNS_SKIPPED" --known "$WORK_DIR/known.json" --out "$WORK_DIR/agent-input.json" --github-output "$GITHUB_OUTPUT"
+
+      # Each identity token is exchanged once and the exchange is capped at its expiry, so a background loop keeps a
+      # fresh token in a file the SDK re-reads on every refresh; the session can then run its full length.
+      - name: Keep a fresh identity token for the QA Team workspace
+        env:
+          TOKEN_FILE: ${{ runner.temp }}/anthropic-identity-token
+        # TOKEN_FILE is a fixed path under runner.temp, with no event input.
+        run: | # zizmor: ignore[github-env]
+          ONCE=true bash "$AUTOPILOT/refresh-token.sh"
+          nohup bash "$AUTOPILOT/refresh-token.sh" >"$RUNNER_TEMP/identity-token-refresh.log" 2>&1 &
+          echo "ANTHROPIC_IDENTITY_TOKEN_FILE=$TOKEN_FILE" >>"$GITHUB_ENV"
+
+      - name: Run the flake fixer agent
+        id: agent
+        # Internal actions follow their rolling major tag.
+        uses: loft-sh/github-actions/.github/actions/ai-step@ai-step/v1 # zizmor: ignore[unpinned-uses]
+        with:
+          provider: anthropic
+          # A release run is triage only: its agent has the lead's prompt and no branch, pull request or issue tool.
+          agent: ${{ needs.select.outputs.release != '' && 'qa-team-flake-fixer-triage' || 'qa-team-flake-fixer' }}
+          vault-id: ${{ inputs.vault-id }}
+          # The launcher mints and renews the QA App bearer; CMA sign-in stays on WIF.
+          github-app-id: ${{ inputs.github-app-id }}
+          github-app-installation-id: ${{ inputs.github-app-installation-id }}
+          # A GitHub Environment would change OIDC sub and break main-only CMA WIF.
+          github-app-private-key: ${{ secrets.qa-gh-app-private-key }} # zizmor: ignore[secrets-outside-env]
+          github-app-repository: ${{ github.repository }}
+          session-timeout-seconds: "2700"
+          log-output: "false"
+          prompt: ${{ steps.input.outputs.prompt }}
+          input-file: ${{ steps.input.outputs.input-file }}
+          input-file-mode: both
+          output-schema: ${{ steps.input.outputs.schema }}
+
+      - name: Stop the identity token refresh loop and show its log
+        if: always()
+        env:
+          TOKEN_FILE: ${{ runner.temp }}/anthropic-identity-token
+        run: |
+          if [[ -f "$TOKEN_FILE.pid" ]]; then
+            kill "$(cat "$TOKEN_FILE.pid")" 2>/dev/null || true
+          fi
+          rm -f "$TOKEN_FILE" "$TOKEN_FILE.tmp" "$TOKEN_FILE.pid"
+          grep -v "^::add-mask::" "$RUNNER_TEMP/identity-token-refresh.log" 2>/dev/null || true
+
+      - name: Record the answer and label the PR it opened
+        id: record
+        if: ${{ !cancelled() && steps.agent.conclusion != 'skipped' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GROUP_LABEL: ${{ matrix.group.label }}
+          AGENT_CONCLUSION: ${{ steps.agent.outputs.conclusion }}
+          AGENT_REASON: ${{ steps.agent.outputs.reason }}
+          AGENT_RESULT_FILE: ${{ steps.agent.outputs.result-file }}
+          WORK_DIR: ${{ runner.temp }}/flake-autopilot
+        run: python3 "$AUTOPILOT/scripts/agent_result.py" --group-label "$GROUP_LABEL" --conclusion "$AGENT_CONCLUSION" --reason "$AGENT_REASON" --result-file "$AGENT_RESULT_FILE" --save "$WORK_DIR/agent-result.json" --summary "$GITHUB_STEP_SUMMARY" --github-output "$GITHUB_OUTPUT" --known "$WORK_DIR/known.json" --input "$WORK_DIR/agent-input.json" --ticket "$WORK_DIR/ticket.json" --nightly "$WORK_DIR/nightly.json"
+
+      # The PR's verification is its own workflow: the whole feature three times, the PR's checks, then Eng-QA.
+      - name: Start the verification of the PR the agent opened
+        if: ${{ !cancelled() && steps.record.outputs.pr-number != '' && needs.select.outputs.release == '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.record.outputs.pr-number }}
+          GINKGO_LABEL: ${{ matrix.group.filter }}
+        run: gh workflow run flake-autopilot-verify.yaml --repo "$GITHUB_REPOSITORY" --ref main -f "pr-number=$PR_NUMBER" -f "round=1" -f "ginkgo-label=$GINKGO_LABEL"
+
+      - name: Keep the agent input and answer
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: flake-autopilot-agent-${{ strategy.job-index }}
+          path: |
+            ${{ runner.temp }}/flake-autopilot/agent-input.json
+            ${{ runner.temp }}/flake-autopilot/agent-result.json
+          if-no-files-found: ignore
+          retention-days: 14
+          overwrite: true
+
+  ticket-verdict:
+    name: Verdict on the ticket
+    needs: [select, rerun]
+    if: ${{ !cancelled() && needs.select.result == 'success' && needs.select.outputs.ticket-found == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: loft-sh/github-actions/.github/actions/flake-autopilot@flake-autopilot/v1 # zizmor: ignore[unpinned-uses]
+
+      - name: Fetch the ticket's group and the evidence runs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: flake-autopilot-input
+          path: ${{ runner.temp }}/flake-autopilot/artifacts/flake-autopilot-input
+
+      - name: Fetch the other artifacts of the run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: flake-autopilot-*
+          path: ${{ runner.temp }}/flake-autopilot/artifacts
+
+      - name: Decide the verdict
+        env:
+          ARTIFACTS: ${{ runner.temp }}/flake-autopilot/artifacts
+        run: python3 "$AUTOPILOT/scripts/ticket_verdict.py" --groups "$ARTIFACTS/flake-autopilot-input/groups.json" --reruns-dir "$ARTIFACTS" --out "$ARTIFACTS/verdict.json" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the verdict
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: flake-autopilot-verdict
+          path: ${{ runner.temp }}/flake-autopilot/artifacts/verdict.json
+          retention-days: 14
+          overwrite: true
+
+  ticket-answer:
+    name: Answer on the ticket
+    needs: [select, ticket-verdict, fix]
+    if: ${{ !cancelled() && needs.ticket-verdict.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: loft-sh/github-actions/.github/actions/flake-autopilot@flake-autopilot/v1 # zizmor: ignore[unpinned-uses]
+
+      - name: Fetch the verdict, the group and the fixer's answers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: flake-autopilot-input
+          path: ${{ runner.temp }}/flake-autopilot/artifacts/flake-autopilot-input
+
+      - name: Fetch the other artifacts of the run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: flake-autopilot-*
+          path: ${{ runner.temp }}/flake-autopilot/artifacts
+
+      - name: Comment and move the ticket
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_BOT_CLIENT_ID: ${{ secrets.qa-bot-client-id }}
+          QA_BOT_CLIENT_SECRET: ${{ secrets.qa-bot-client-secret }}
+          LINEAR_TOKEN: ${{ secrets.linear-token }}
+          DRY_RUN: ${{ secrets.qa-bot-client-secret == '' }}
+          IN_PROGRESS: ${{ needs.select.outputs.ticket-in-progress }}
+          ARTIFACTS: ${{ runner.temp }}/flake-autopilot/artifacts
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          args=()
+          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          python3 "$AUTOPILOT/scripts/linear_ticket.py" --repo "$GITHUB_REPOSITORY" --verdict "$ARTIFACTS/flake-autopilot-verdict/verdict.json" --groups "$ARTIFACTS/flake-autopilot-input/groups.json" --answers-dir "$ARTIFACTS" --ticket "$ARTIFACTS/flake-autopilot-input/ticket.json" --in-progress "$IN_PROGRESS" --run-url "$RUN_URL" --out "$ARTIFACTS/answer.json" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY" "${args[@]}"
+
+  report:
+    name: Report in the nightly's Slack thread
+    needs: [select, rerun, fix]
+    if: ${{ !cancelled() && needs.select.result == 'success' && needs.select.outputs.report-found == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: loft-sh/github-actions/.github/actions/flake-autopilot@flake-autopilot/v1 # zizmor: ignore[unpinned-uses]
+
+      - name: Fetch the selection and the fixers' answers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: flake-autopilot-input
+          path: ${{ runner.temp }}/flake-autopilot/artifacts/flake-autopilot-input
+
+      - name: Fetch the other artifacts of the run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: flake-autopilot-*
+          path: ${{ runner.temp }}/flake-autopilot/artifacts
+
+      - name: Reply with the report
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SLACK_BOT_TOKEN: ${{ secrets.slack-bot-token }}
+          SLACK_CHANNEL: ${{ inputs.slack-channel }}
+          SLACK_QA_GROUP: ${{ inputs.slack-qa-group }}
+          SLACK_TEAM_GROUPS: ${{ inputs.slack-team-groups }}
+          ARTIFACTS: ${{ runner.temp }}/flake-autopilot/artifacts
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 "$AUTOPILOT/scripts/slack_thread.py" --mode report --repo "$GITHUB_REPOSITORY" --groups "$ARTIFACTS/flake-autopilot-input/groups.json" --answers-dir "$ARTIFACTS" --run-url "$RUN_URL" --known "$ARTIFACTS/flake-autopilot-input/known.json" --out "$ARTIFACTS/slack.json" --summary "$GITHUB_STEP_SUMMARY"

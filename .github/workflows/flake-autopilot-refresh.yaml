@@ -1,0 +1,80 @@
+name: Refresh flake fixer GitHub credential
+
+# A reusable workflow: the caller keeps the schedule and passes its repository, vault and App.
+on:
+  workflow_call:
+    inputs:
+      github-app-repository:
+        description: "Repository the credential is minted for, owner/name"
+        required: true
+        type: string
+      anthropic-federation-rule-id:
+        description: "Workload identity federation rule that signs the repository into the agents' workspace"
+        required: true
+        type: string
+      anthropic-service-account-id:
+        description: "Service account of that rule"
+        required: true
+        type: string
+      anthropic-organization-id:
+        description: "Anthropic organization of the workspace"
+        required: true
+        type: string
+      anthropic-workspace-id:
+        description: "Workspace the agents are deployed in"
+        required: true
+        type: string
+      vault-id:
+        description: "Vault that holds this repository's GitHub MCP credential"
+        required: true
+        type: string
+      github-app-id:
+        description: "GitHub App the agent writes with"
+        required: true
+        type: string
+      github-app-installation-id:
+        description: "Installation of that App on this repository"
+        required: true
+        type: string
+    secrets:
+      qa-gh-app-private-key:
+        description: "Private key of the GitHub App"
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: flake-autopilot-github-credential-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      ANTHROPIC_FEDERATION_RULE_ID: ${{ inputs.anthropic-federation-rule-id }}
+      ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ inputs.anthropic-service-account-id }}
+      ANTHROPIC_ORGANIZATION_ID: ${{ inputs.anthropic-organization-id }}
+      ANTHROPIC_WORKSPACE_ID: ${{ inputs.anthropic-workspace-id }}
+    steps:
+      - uses: loft-sh/github-actions/.github/actions/flake-autopilot@flake-autopilot/v1 # zizmor: ignore[unpinned-uses]
+      - name: Get Anthropic identity token
+        env:
+          TOKEN_FILE: ${{ runner.temp }}/anthropic-identity-token
+          ONCE: 'true'
+        run: bash "$AUTOPILOT/refresh-token.sh"
+      - name: Refresh GitHub MCP credential
+        uses: loft-sh/github-actions/.github/actions/ai-step/refresh@ai-step/v1 # zizmor: ignore[unpinned-uses]
+        env:
+          ANTHROPIC_IDENTITY_TOKEN_FILE: ${{ runner.temp }}/anthropic-identity-token
+        with:
+          vault-id: ${{ inputs.vault-id }}
+          github-app-id: ${{ inputs.github-app-id }}
+          github-app-installation-id: ${{ inputs.github-app-installation-id }}
+          # An environment changes the OIDC subject and breaks the main-only WIF rule.
+          github-app-private-key: ${{ secrets.qa-gh-app-private-key }} # zizmor: ignore[secrets-outside-env]
+          github-app-repository: ${{ inputs.github-app-repository }}

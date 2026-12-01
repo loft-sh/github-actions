@@ -1,4 +1,4 @@
-.PHONY: test-testing-tailnet test test-ghcr-tag-guard test-release-on-merge test-retry-approved-pr-ci test-secret-broker-request test-secret-broker-response test-semver-validation test-setup-semstat test-linear-pr-commenter test-link-backport-prs test-fork-review-check test-select-backport-source-prs test-release-notification test-linear-release-sync test-linear-cve-summary test-delete-previous-head-image test-aws-test-infra test-cleanup-head-charts test-advance-action-tags test-ci-test-notify test-auto-approve-bot-prs test-ai-pr-review test-ai-step test-release-summary test-release-notes test-publish-helm-chart test-govulncheck test-cognitive-complexity test-go-licenses test-run-ginkgo test-sticky-pr-comment test-s3-artifact-upload test-repository-dispatch test-parse-label-filter test-release-branch-freeze test-prerelease-setup test-vcluster-release test-platform-release test-release-lib test-subtree-mirror test-oss-commit-sync test-oss-mirror-staleness test-backport-legacy-allowlist test-backport-legacy-split test-backport-fix-imports test-promote-release test-wait-for-release test-cve-scan test-commitlint test-resolve-github-release test-comment-triggered-check test-conflict-check build-linear-release-sync lint check-bats-jobs check-edit-last install-auto-doc generate-docs check-docs help
+.PHONY: test-testing-tailnet test test-flake-autopilot test-ghcr-tag-guard test-release-on-merge test-retry-approved-pr-ci test-secret-broker-request test-secret-broker-response test-semver-validation test-setup-semstat test-linear-pr-commenter test-link-backport-prs test-fork-review-check test-select-backport-source-prs test-release-notification test-linear-release-sync test-linear-cve-summary test-delete-previous-head-image test-aws-test-infra test-cleanup-head-charts test-advance-action-tags test-ci-test-notify test-auto-approve-bot-prs test-ai-pr-review test-ai-step test-release-summary test-release-notes test-publish-helm-chart test-govulncheck test-cognitive-complexity test-go-licenses test-run-ginkgo test-sticky-pr-comment test-s3-artifact-upload test-repository-dispatch test-parse-label-filter test-release-branch-freeze test-prerelease-setup test-vcluster-release test-platform-release test-release-lib test-subtree-mirror test-oss-commit-sync test-oss-mirror-staleness test-backport-legacy-allowlist test-backport-legacy-split test-backport-fix-imports test-promote-release test-wait-for-release test-cve-scan test-commitlint test-resolve-github-release test-comment-triggered-check test-conflict-check build-linear-release-sync lint check-bats-jobs check-edit-last install-auto-doc generate-docs check-docs help
 
 ACTIONS_DIR := .github/actions
 .PHONY: test-check-action-pins
@@ -103,6 +103,7 @@ test-retry-approved-pr-ci: ## run approved PR CI retry pytest tests
 	uv run --with pytest==8.3.3 pytest $(ACTIONS_DIR)/retry-approved-pr-ci/test/ -q
 
 test: test-check-action-pins
+test: test-flake-autopilot
 test: test-resolve-pr-event
 
 test-resolve-pr-event: ## run pull request event handoff tests
@@ -181,6 +182,10 @@ test-ai-pr-review: ## run ai-pr-review bats tests
 test-ai-step: ## run ai-step bats + python tests (python needs: pip install pytest jsonschema)
 	bats $(ACTIONS_DIR)/ai-step/test/*.bats
 	python3 -m pytest $(ACTIONS_DIR)/ai-step/test/ -q
+
+test-flake-autopilot: ## run flake-autopilot bats + python tests (python needs: pip install pytest)
+	bats $(ACTIONS_DIR)/flake-autopilot/test/*.bats
+	python3 -m pytest $(ACTIONS_DIR)/flake-autopilot/test/ -q
 
 test-release-summary: ## run release-summary pytest + bats tests
 	uv run --with pytest==8.3.3 pytest $(ACTIONS_DIR)/release-summary/test/ -q

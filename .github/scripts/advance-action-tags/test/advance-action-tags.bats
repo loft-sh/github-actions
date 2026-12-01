@@ -425,6 +425,33 @@ dispatched_release() {
   [[ "$output" == *"Release build 4242 for linear-release-sync/v1 succeeded"* ]]
 }
 
+@test "a reusable workflow released under an action's tag advances that tag on its own" {
+  mkdir -p "$WORK/.github/actions/flake-autopilot" "$WORK/.github/workflows"
+  printf 'name: flake autopilot\n' > "$WORK/.github/actions/flake-autopilot/action.yml"
+  printf 'on: workflow_call\n' > "$WORK/.github/workflows/flake-autopilot-verify.yaml"
+  git -C "$WORK" add . && git -C "$WORK" commit -qm 'add the autopilot' && git -C "$WORK" push -q origin main
+  TAG_SHA=$(git -C "$WORK" rev-parse HEAD)
+  git -C "$WORK" tag flake-autopilot/v1 "$TAG_SHA" && git -C "$WORK" push -q origin refs/tags/flake-autopilot/v1
+  printf 'on: workflow_call\n# fixed\n' > "$WORK/.github/workflows/flake-autopilot-verify.yaml"
+  git -C "$WORK" commit -qam 'fix the verify workflow' && git -C "$WORK" push -q origin main
+  MERGE_SHA=$(git -C "$WORK" rev-parse HEAD)
+  write_event '[]'
+  export GH_FILES_JSON='[[{"filename":".github/workflows/flake-autopilot-verify.yaml"}]]'
+  run bash -c "cd '$WORK' && bash '$SCRIPT'"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Advanced flake-autopilot/v1 from $TAG_SHA to $MERGE_SHA."* ]]
+  [ "$(git --git-dir="$REMOTE" rev-parse 'refs/tags/flake-autopilot/v1^{commit}')" = "$MERGE_SHA" ]
+  [ "$(git --git-dir="$REMOTE" rev-parse 'refs/tags/example-action/v4^{commit}')" = "$OLD_SHA" ]
+}
+
+@test "a workflow that belongs to no action's tag moves nothing" {
+  export GH_FILES_JSON='[[{"filename":".github/workflows/some-other.yaml"}]]'
+  run bash -c "cd '$WORK' && bash '$SCRIPT'"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"No action directories changed in PR #17; no tags to advance."* ]]
+  [ "$(git --git-dir="$REMOTE" rev-parse 'refs/tags/example-action/v4^{commit}')" = "$OLD_SHA" ]
+}
+
 @test "a run that moves no tag says so" {
   git -C "$WORK" tag -f example-action/v4 "$MERGE_SHA" >/dev/null
   git -C "$WORK" push --force origin refs/tags/example-action/v4 >/dev/null 2>&1
