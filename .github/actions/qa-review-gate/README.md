@@ -231,7 +231,7 @@ writes no status, leaves the status behind: move every caller of one repository 
 together, `main` first. To repair open PRs, start the sweep (a manual run of the caller
 with no `pr-number`): it starts one run for each PR whose head lacks a check or its status,
 and that run writes the missing status from the check-run the head carries. A rerun of an
-old gate run does not help, because a rerun uses the caller of its first attempt. It
+old gate run does not help, because a rerun uses the caller of its first attempt. The gate
 never posts review comments. A `/qa-review` comment that changed nothing (a head
 the gate cannot tie to the comment, a login that may not override, a missing or unknown verb) gets one PR
 comment that says why.

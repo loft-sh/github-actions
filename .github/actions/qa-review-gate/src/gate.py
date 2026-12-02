@@ -445,13 +445,16 @@ def sweep_one(repo, token, number, queued_sha, bots, qa_paths, check_name, test_
               f"{queued_sha[:7] or 'no head'}; the head's own event grades it")
         return False
     missing = missing_checks(repo, head, (check_name, test_check), token)
+    # A check the head carries from before the gate wrote statuses: repeat it, change nothing.
+    # Before every return below, so a head that lacks the other check, or that this sweep
+    # leaves to a person, gets the status too. `apply` writes the status of what it creates.
+    repaired = [name for name in missing_statuses(repo, head, (check_name, test_check), token) if name not in missing]
+    for name in repaired:
+        mirror_status(repo, head, name, token, run_url)
+    if repaired:
+        print(f"qa-review-gate: #{number} {head[:7]} wrote the status of {', '.join(repaired)}")
     if not missing:
-        # Graded before the gate wrote statuses: repeat what the head carries, change nothing.
-        repaired = missing_statuses(repo, head, (check_name, test_check), token)
-        for name in repaired:
-            mirror_status(repo, head, name, token, run_url)
-        print(f"qa-review-gate: #{number} {head[:7]} has both checks"
-              + (f"; wrote the status of {', '.join(repaired)}" if repaired else ""))
+        print(f"qa-review-gate: #{number} {head[:7]} has both checks")
         return False
     reason = None
     if bot_pr(pr, bots):
