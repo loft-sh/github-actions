@@ -528,11 +528,12 @@ asks for a person with `/qa-review human`. ENGQA-1983.
 ```yaml
 permissions:
   checks: write
+  statuses: write
   pull-requests: write
   contents: read
 
 steps:
-  - uses: loft-sh/github-actions/.github/actions/qa-review-gate@qa-review-gate/v1
+  - uses: loft-sh/github-actions/.github/actions/qa-review-gate@qa-review-gate/v2
     with:
       mode: ${{ github.event_name == 'pull_request_review' && 'review' || 'comment' }}
       qa-logins: 'adriankabala,sowmyav27,anvesh-loft'

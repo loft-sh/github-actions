@@ -223,7 +223,12 @@ of that suite runs again on the commit (an edited PR, a cancelled run), GitHub h
 suite, and the required check shows "Expected - Waiting for status to be reported" for
 ever. A commit status belongs to no suite. The status is `success` for a green check-run
 and `failure` for any other result; its text is the check title and its link opens the
-check-run. It
+check-run.
+
+GitHub wants both to pass when a check-run and a status share a required name. Each write
+of the gate updates both, so they agree. A check-run changed by a caller on `v1`, which
+writes no status, leaves the status behind: move every caller of one repository to `v2`
+together, `main` first. To repair a PR, run its last gate run again from a `v2` caller. It
 never posts review comments. A `/qa-review` comment that changed nothing (a head
 the gate cannot tie to the comment, a login that may not override, a missing or unknown verb) gets one PR
 comment that says why.
@@ -238,7 +243,7 @@ permissions:
   contents: read
 
 steps:
-  - uses: loft-sh/github-actions/.github/actions/qa-review-gate@qa-review-gate/v1
+  - uses: loft-sh/github-actions/.github/actions/qa-review-gate@qa-review-gate/v2
     with:
       mode: ${{ github.event_name == 'pull_request_review' && 'review' || github.event_name == 'workflow_run' && 'ci' || github.event_name == 'pull_request' && 'bot' || 'comment' }}
       org-token: ${{ secrets.GH_ACCESS_TOKEN }}
