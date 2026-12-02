@@ -32,6 +32,19 @@ jobs:
       - name: Run comment-triggered-check tests
         run: bats .github/actions/comment-triggered-check/test/*.bats
 
+  go:
+    name: Run label filter checker tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: .github/actions/comment-triggered-check/src/labelfilter/go.mod
+      - run: go test ./...
+        working-directory: .github/actions/comment-triggered-check/src/labelfilter
+
   composite-smoke:
     name: Composite smoke (paths that need no API)
     runs-on: ubuntu-latest
@@ -123,6 +136,27 @@ jobs:
           [[ "$MATCHED" == "true" ]]
           [[ "$REASON" == "malformed-focus" ]]
           [[ "$SHOULD_RUN" == "false" ]]
+
+      - name: A filter Ginkgo cannot parse is refused through the built checker
+        id: unparsable-filter
+        uses: ./.github/actions/comment-triggered-check
+        with:
+          mode: start
+          comment-body: '/test-e2e "managementv1: audit"'
+          comment-author: someone
+          author-association: MEMBER
+          pr-number: '1'
+
+      - name: Verify the unparsable filter was refused with Ginkgo's reason
+        env:
+          REASON: ${{ steps.unparsable-filter.outputs.reason }}
+          GUIDANCE: ${{ steps.unparsable-filter.outputs.reason-guidance }}
+          SHOULD_RUN: ${{ steps.unparsable-filter.outputs.should-run }}
+        run: |
+          echo "reason=$REASON should-run=$SHOULD_RUN guidance=$GUIDANCE"
+          [[ "$REASON" == "malformed-filter" ]]
+          [[ "$SHOULD_RUN" == "false" ]]
+          [[ "$GUIDANCE" == *"Invalid set operation"* ]]
 
       - name: An outsider cannot run the command
         id: outsider

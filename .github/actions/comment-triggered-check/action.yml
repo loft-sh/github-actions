@@ -231,6 +231,19 @@ runs:
         private-key: ${{ inputs.app-private-key }}
         permission-checks: write
 
+    # Ginkgo's own parser checks the filter, so a filter the suite would reject is refused here.
+    - name: Set up Go
+      if: inputs.mode == 'start'
+      uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      with:
+        go-version-file: ${{ github.action_path }}/src/labelfilter/go.mod
+        cache: false
+
+    - name: Build the label filter checker
+      if: inputs.mode == 'start'
+      shell: bash
+      run: go build -C "${{ github.action_path }}/src/labelfilter" -o "$RUNNER_TEMP/labelfilter" .
+
     - name: Start
       id: start
       if: inputs.mode == 'start'
@@ -260,6 +273,7 @@ runs:
         INPUT_REPLY: ${{ inputs.reply }}
         INPUT_COMMENT_ID: ${{ inputs.comment-id }}
         INPUT_RUN_LABEL: ${{ inputs.run-label }}
+        INPUT_LABELFILTER_BIN: ${{ runner.temp }}/labelfilter
         GH_TOKEN: ${{ inputs.github-token }}
       run: ${{ github.action_path }}/src/start.sh
 

@@ -63,3 +63,10 @@ START="$BATS_TEST_DIRNAME/../src/start.sh"
   grep -Fq "if: inputs.app-client-id != '' && inputs.app-private-key != ''" "$ACTION"
   [ "$(grep -Fc 'INPUT_APP_TOKEN: ${{ steps.app-token.outputs.token }}' "$ACTION")" -eq 3 ]
 }
+
+@test "start builds the label filter checker and passes it to start.sh" {
+  grep -Fq 'go-version-file: ${{ github.action_path }}/src/labelfilter/go.mod' "$ACTION"
+  grep -Fq 'go build -C "${{ github.action_path }}/src/labelfilter" -o "$RUNNER_TEMP/labelfilter" .' "$ACTION"
+  grep -Fq 'INPUT_LABELFILTER_BIN: ${{ runner.temp }}/labelfilter' "$ACTION"
+  grep -Fq 'LABELFILTER_BIN="${INPUT_LABELFILTER_BIN:-}"' "$START"
+}

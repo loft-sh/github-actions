@@ -435,6 +435,62 @@ CASES
   [ "$output" = "containsAny {aws, azure}" ]
 }
 
+# --- filter_parse_error ------------------------------------------------------
+
+# checker <exit> <stdout> — a stand-in for the Go label filter checker.
+checker() {
+  LABELFILTER_BIN="$BATS_TEST_TMPDIR/labelfilter"
+  printf '#!/usr/bin/env bash\nprintf "%%s" "$CHECKER_OUT"\nexit %s\n' "$1" > "$LABELFILTER_BIN"
+  chmod +x "$LABELFILTER_BIN"
+  export CHECKER_OUT="$2"
+}
+
+@test "filter_parse_error: no checker configured accepts the filter" {
+  LABELFILTER_BIN=""
+  filter_parse_error "managementv1: audit"
+  [ -z "$FILTER_PARSE_ERROR" ]
+}
+
+@test "filter_parse_error: a filter the checker accepts passes" {
+  checker 0 ""
+  filter_parse_error "managementv1: containsAny audit"
+  [ -z "$FILTER_PARSE_ERROR" ]
+}
+
+@test "filter_parse_error: a rejected filter returns false with Ginkgo's reason" {
+  checker 1 "Invalid set operation 'audit'."
+  run filter_parse_error "managementv1: audit"
+  [ "$status" -eq 1 ]
+  ! filter_parse_error "managementv1: audit"
+  [ "$FILTER_PARSE_ERROR" = "Invalid set operation 'audit'." ]
+}
+
+@test "filter_parse_error: a broken checker warns and does not refuse the command" {
+  checker 2 "usage: labelfilter <ginkgo-label-filter>"
+  run filter_parse_error "snapshots"
+  [ "$status" -eq 0 ]
+  [[ "$output" == "::warning::"*"exit 2"* ]]
+}
+
+@test "refusal_details: malformed filter explains unbalanced parentheses by default" {
+  FILTER_PARSE_ERROR=""
+  refusal_details "malformed-filter" "/test-e2e" ""
+  [ "$REFUSAL_TITLE" = '`malformed-filter`' ]
+  [ "$REFUSAL_GUIDANCE" = "The filter has unbalanced parentheses." ]
+}
+
+@test "refusal_details: malformed filter shows Ginkgo's reason and the keyed-label syntax" {
+  FILTER_PARSE_ERROR="Invalid set operation 'audit'."
+  refusal_details "malformed-filter" "/test-e2e" ""
+  [ "$REFUSAL_GUIDANCE" = 'Ginkgo cannot parse the filter: Invalid set operation '"'audit'"'. A label that contains `:` is a key-value label and needs a set operation, for example `/test-e2e feature: containsAny snapshots`. Do not quote the filter.' ]
+}
+
+@test "refusal_details: a pipe in Ginkgo's reason cannot break the reply table" {
+  FILTER_PARSE_ERROR="Unexpected token '||'."
+  refusal_details "malformed-filter" "/test-e2e" ""
+  [[ "$REFUSAL_GUIDANCE" == *"'\\|\\|'"* ]]
+}
+
 # --- filter_is_balanced ------------------------------------------------------
 
 @test "filter_is_balanced: a plain filter is balanced" {

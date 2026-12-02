@@ -299,6 +299,23 @@ filter_is_balanced() {
   (( depth == 0 ))
 }
 
+# filter_parse_error <string> — false, with FILTER_PARSE_ERROR set to Ginkgo's
+# reason, when the checker in LABELFILTER_BIN rejects the filter. A missing or
+# broken checker only warns, so it cannot refuse every command.
+filter_parse_error() {
+  local output status=0
+  FILTER_PARSE_ERROR=""
+  if [[ -z "${LABELFILTER_BIN:-}" ]]; then
+    return 0
+  fi
+  output="$("$LABELFILTER_BIN" "${1-}" 2>&1)" || status=$?
+  case "$status" in
+    0) return 0 ;;
+    1) FILTER_PARSE_ERROR="$output"; return 1 ;;
+    *) echo "::warning::the label filter checker failed with exit ${status}: ${output}"; return 0 ;;
+  esac
+}
+
 # normalize_filter <string> — collapse internal whitespace runs to one space and
 # trim. A Ginkgo label filter is whitespace-insensitive, so this makes the
 # concurrency key and the check name stable across "a && b" and "a &&  b".
@@ -522,6 +539,10 @@ refusal_details() {
     malformed-filter)
       REFUSAL_TITLE="\`malformed-filter\`"
       REFUSAL_GUIDANCE="The filter has unbalanced parentheses."
+      # The guidance lands in a Markdown table cell, so a pipe must be escaped.
+      if [[ -n "${FILTER_PARSE_ERROR:-}" ]]; then
+        REFUSAL_GUIDANCE="Ginkgo cannot parse the filter: ${FILTER_PARSE_ERROR//|/\\|} A label that contains \`:\` is a key-value label and needs a set operation, for example \`${command_word} feature: containsAny snapshots\`. Do not quote the filter."
+      fi
       ;;
     not-a-pull-request)
       REFUSAL_TITLE="\`not-a-pull-request\`"

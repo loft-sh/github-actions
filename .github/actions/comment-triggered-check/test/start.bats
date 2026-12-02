@@ -642,6 +642,34 @@ created() { calls_matching "POST"; }
   [ "$(call_count)" -eq 0 ]
 }
 
+# checker <exit> <stdout> — a stand-in for the Go label filter checker.
+checker() {
+  export INPUT_LABELFILTER_BIN="$BATS_TEST_TMPDIR/labelfilter"
+  printf '#!/usr/bin/env bash\nprintf "%%s" "$CHECKER_OUT"\nexit %s\n' "$1" > "$INPUT_LABELFILTER_BIN"
+  chmod +x "$INPUT_LABELFILTER_BIN"
+  export CHECKER_OUT="$2"
+}
+
+@test "a filter Ginkgo cannot parse is refused before any API call" {
+  export INPUT_COMMENT_BODY='/test-e2e "managementv1: audit"'
+  checker 1 "Invalid set operation 'audit\"'."
+  run bash "$SCRIPT"
+  [ "$(kv reason)" = "malformed-filter" ]
+  [ "$(kv should-run)" = "false" ]
+  [ "$(kv matched)" = "true" ]
+  [[ "$(kv reason-guidance)" == "Ginkgo cannot parse the filter: Invalid set operation 'audit\"'."* ]]
+  [ "$(call_count)" -eq 0 ]
+}
+
+@test "a filter Ginkgo accepts goes on to open a check-run" {
+  export INPUT_COMMENT_BODY='/test-e2e managementv1: containsAny audit'
+  checker 0 ""
+  run bash "$SCRIPT"
+  [ "$(kv reason)" != "malformed-filter" ]
+  [ "$(kv filter)" = "managementv1: containsAny audit" ]
+  [ "$(call_count)" -gt 0 ]
+}
+
 @test "a comment outside a pull request is reported before any API call" {
   export INPUT_PR_NUMBER=""
   run bash "$SCRIPT"

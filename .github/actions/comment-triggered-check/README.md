@@ -538,3 +538,11 @@ for a comment.
 the filter and append guards, `(<filter>) && !x`; an unmatched `)` ends that
 wrapper, and since Ginkgo binds `&&` tighter than `||`, `a) || x` would place
 `x` outside the guard.
+
+`malformed-filter` also means Ginkgo cannot parse the filter, for example a
+key-value label written without a set operation (`feature: snapshots` instead of
+`feature: containsAny snapshots`). Start mode sets up Go and builds a small
+checker from `src/labelfilter`, which calls Ginkgo's own `types.ParseLabelFilter`.
+The `reason-guidance` output then carries Ginkgo's reason. A broken checker only
+logs a warning, so it cannot refuse every command. The Go that start mode sets
+up stays on the job's `PATH` for later steps.

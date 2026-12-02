@@ -28,6 +28,7 @@
 #   INPUT_MAX_REPEAT          maximum extra repeats, 1 to 10
 #   INPUT_MAX_RUNS            maximum independent runs, 1 to 5
 #   INPUT_ALLOWED_TARGETS     whitespace-separated accepted target values
+#   INPUT_LABELFILTER_BIN     path to the Ginkgo label filter checker; empty skips the check
 #   INPUT_TARGET_NAME         target represented by this action invocation;
 #                             setting it enables --target parsing
 #   INPUT_RUN_ID              github.run_id, used for the details link
@@ -77,6 +78,7 @@ allowed_targets="$(normalize_filter "${INPUT_ALLOWED_TARGETS-}")"
 target_name="${INPUT_TARGET_NAME:-}"
 want_reply="${INPUT_REPLY:-false}"
 comment_id="${INPUT_COMMENT_ID:-}"
+LABELFILTER_BIN="${INPUT_LABELFILTER_BIN:-}"
 run_label="${INPUT_RUN_LABEL:-}"
 parse_target=false
 if [[ -n "$target_name" ]]; then
@@ -202,6 +204,13 @@ fi
 if ! filter_is_balanced "$filter"; then
   reason="malformed-filter"
   echo "::notice::${command_word} filter has unbalanced parentheses: ${filter}"
+  finish_and_exit
+fi
+
+# Ginkgo itself would reject the filter only after the caller built and set up everything.
+if ! filter_parse_error "$filter"; then
+  reason="malformed-filter"
+  echo "::notice::${command_word} filter cannot be parsed by Ginkgo: ${FILTER_PARSE_ERROR}"
   finish_and_exit
 fi
 
