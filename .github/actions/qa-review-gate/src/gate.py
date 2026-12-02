@@ -37,6 +37,7 @@ Every decision is a plain dict so the tests never touch the network; `apply` is 
 function that creates check-runs.
 """
 
+import base64
 from fnmatch import fnmatchcase
 import glob
 import io
@@ -1021,21 +1022,27 @@ def team_member(login, teams, org_token):
     return False
 
 
-# Who may run `/test-e2e`: the list of comment-triggered-check.
-COMMAND_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
+# comment-triggered-check keeps the command it ran in its reply, as base64 JSON.
+REPLY_STATE = re.compile(r"<!-- comment-triggered-check:state ([A-Za-z0-9+/=]+) -->")
 # The Checks API takes 65535 characters; `apply` adds a line about the commit after this.
 SUMMARY_ROOM = 60000
 
 
 def last_command(comments, command="/test-e2e", limit=300):
-    """The newest `/test-e2e <arguments>` a repository member commented, or "". Read as the
-    command reads it: the first line of the comment only. A line with a backtick or longer
-    than `limit` is left out, because the summary shows the command in a code span."""
+    """The newest `/test-e2e <arguments>` the command bot ran, or "". Read from the state in
+    the bot's reply and not from the person's comment: the bot checked who may run the
+    command, and `author_association` in a comment list depends on the token that reads it.
+    A command with a backtick or longer than `limit` is left out, because the summary shows
+    it in a code span."""
     for comment in reversed(comments):
-        line = (comment.get("body") or "").split("\n")[0].strip()
-        if (comment.get("author_association") in COMMAND_ASSOCIATIONS
-                and line.startswith((command + " ", command + "\t"))
-                and "`" not in line and len(line) <= limit):
+        state = REPLY_STATE.search(comment.get("body") or "")
+        if not state or (comment.get("user") or {}).get("type") != "Bot":
+            continue
+        try:
+            line = json.loads(base64.b64decode(state.group(1)))["command"].strip()
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+        if line.startswith((command + " ", command + "\t")) and "`" not in line and "\n" not in line and len(line) <= limit:
             return line
     return ""
 
