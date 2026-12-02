@@ -18,6 +18,7 @@ from collect_nightly import failure_entry, FAIL_STATES, fetch_reports, fetch_run
 from known_issues import BOT_LOGIN
 from rerun_specs import optional_inputs
 from select_groups import ginkgo_filter, group_label, history_marks, names_spec, open_prs, select, spec_for_agent
+from verify_fix import pr_files
 
 GONE_NIGHTS = 3
 EVIDENCE_RUNS = 2
@@ -94,6 +95,18 @@ def pr_status(pr):
     return " ".join(m.group(1).split())[:MAX_STATUS_CHARS] if m else ""
 
 
+def changes_the_code(repo, number, specs):
+    """Whether the merged PR changed one of the specs' files or any file outside .github/: a PR that only names a spec
+    in its text, such as a CI change that quotes it, fixed nothing. An unreadable file list counts as no fix."""
+    try:
+        files = pr_files(repo, number)
+    except (subprocess.CalledProcessError, ValueError) as e:
+        print(f"::warning::the files of merged PR #{number} could not be read, so it does not count as a fix: {e}", file=sys.stderr)
+        return False
+    own = {s.get("file") for s in specs}
+    return any(f in own or not f.startswith(".github/") for f in files)
+
+
 def merged_fixes(repo, ticket_id, *specs):
     """Merged PRs that close the ticket or name one of the specs whole, by the search index, confirmed on their title or
     body. One search for the ticket and one for each distinct spec text."""
@@ -107,7 +120,9 @@ def merged_fixes(repo, ticket_id, *specs):
             continue
         for item in data.get("items") or []:
             text = (item.get("title") or "") + "\n" + (item.get("body") or "")
-            if closes_ticket(text, ticket_id) or any(names_spec(text, spec["full_name"]) for spec in specs):
+            if not (closes_ticket(text, ticket_id) or any(names_spec(text, spec["full_name"]) for spec in specs)):
+                continue
+            if item["number"] not in found and changes_the_code(repo, item["number"], specs):
                 found[item["number"]] = {"number": item["number"], "url": item.get("html_url"), "title": item.get("title"),
                                          "merged_at": (item.get("pull_request") or {}).get("merged_at") or ""}
     return sorted(found.values(), key=lambda p: p["merged_at"], reverse=True)

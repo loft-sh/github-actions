@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -356,6 +357,10 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn('log-output: "false"', text, "ai-step must not print the answer")
         self.assertNotIn("steps.agent.outputs.result }}", text, "a step's env values show in its log")
         self.assertIn('AGENT_RESULT_FILE: ${{ steps.agent.outputs.result-file }}', text)
+        for name in ("flake-autopilot.yaml", "flake-autopilot-verify.yaml"):
+            with open(os.path.join(os.path.dirname(__file__), "..", "..", "..", "workflows", name)) as f:
+                modes = re.findall(r"input-file-mode: (\S+)", f.read())
+            self.assertTrue(modes and set(modes) == {"mount"}, f"{name}: every agent step gets agent-input.json as a mounted file only, got {modes}")
 
 
 if __name__ == "__main__":

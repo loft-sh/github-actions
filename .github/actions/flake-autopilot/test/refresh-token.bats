@@ -60,11 +60,11 @@ teardown() {
   # fd 3 is bats's own; a background process that inherits it makes bats wait for it, so close it and kill the sleep too.
   bash "$SCRIPT" >"$STUB_DIR/loop.log" 2>&1 3>&- </dev/null &
   loop=$!
-  sleep 2
+  for _ in $(seq 1 100); do [ -s "$TOKEN_FILE" ] && grep -q "identity token valid for" "$STUB_DIR/loop.log" && break; sleep 0.1; done
   pkill -P "$loop" 2>/dev/null || true
   kill "$loop" 2>/dev/null || true
   wait "$loop" 2>/dev/null || true
   [ "$(cat "$TOKEN_FILE")" = "$FAKE_JWT" ]
-  ! grep -q "$FAKE_JWT" "$STUB_DIR/loop.log"
+  if grep -q "$FAKE_JWT" "$STUB_DIR/loop.log"; then false; fi
   grep -q "identity token valid for 300s; refreshing every 120s" "$STUB_DIR/loop.log"
 }

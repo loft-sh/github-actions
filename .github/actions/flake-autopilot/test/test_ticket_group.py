@@ -117,7 +117,7 @@ class HelpersTest(unittest.TestCase):
                  {"number": 9, "html_url": "https://x/pull/9", "title": "fix: alpha again", "body": "Spec `Alpha does the thing`", "pull_request": {"merged_at": "2026-11-14T00:00:00Z"}},
                  {"number": 10, "html_url": "https://x/pull/10", "title": "ci: the ticket mode", "body": "Part of ENGQA-1. Replayed on ENGQA-1 and ENGQA-12: ENGQA-1 is quiet", "pull_request": {"merged_at": "2026-11-16T00:00:00Z"}},
                  {"number": 11, "html_url": "https://x/pull/11", "title": "fix: other", "body": "Fixes ENGQA-12", "pull_request": {"merged_at": "2026-11-17T00:00:00Z"}}]
-        with mock.patch("ticket_group.gh_api", return_value={"items": items}) as api:
+        with mock.patch("ticket_group.gh_api", return_value={"items": items}) as api, mock.patch("ticket_group.changes_the_code", return_value=True):
             fixes = merged_fixes("o/r", "ENGQA-1", spec([]))
         self.assertEqual([p["number"] for p in fixes], [9, 7], "newest first; a mention, a longer id or a longer spec name is no fix")
         self.assertIn("%22ENGQA-1%22", api.call_args_list[0][0][0])
@@ -127,11 +127,34 @@ class HelpersTest(unittest.TestCase):
         two = [dict(spec([]), full_name=NAME), dict(spec([]), full_name="Alpha does more", leaf="does more"), dict(spec([]), full_name="Alpha does the thing twice")]
         items = [{"number": 9, "html_url": "https://x/pull/9", "title": "fix: alpha", "body": "Fixes `Alpha does more`", "pull_request": {"merged_at": "2026-11-14T00:00:00Z"}},
                  {"number": 10, "html_url": "https://x/pull/10", "title": "fix: beta", "body": "Fixes `Alpha does yet more`", "pull_request": {"merged_at": "2026-11-15T00:00:00Z"}}]
-        with mock.patch("ticket_group.gh_api", return_value={"items": items}) as api:
+        with mock.patch("ticket_group.gh_api", return_value={"items": items}) as api, mock.patch("ticket_group.changes_the_code", return_value=True):
             fixes = merged_fixes("o/r", "ENGQA-1", *two)
         self.assertEqual([p["number"] for p in fixes], [9], "a PR that names any one of the specs whole is a fix, another name is not")
         terms = [urllib.parse.unquote(c[0][0]).split('"')[1] for c in api.call_args_list]
         self.assertEqual(terms, ["ENGQA-1", "does the thing", "does more"], "one search for the ticket and one per distinct spec text")
+
+    def test_a_merged_pr_that_only_names_the_spec_in_its_text_is_no_fix(self):
+        items = [{"number": 9753, "html_url": "https://x/pull/9753", "title": "ci(flake-autopilot): clearer ticket comments", "body": "Before (ENGQA-1, as posted):\n> - **Test:** `Alpha does the thing`",
+                  "pull_request": {"merged_at": "2026-11-26T00:00:00Z"}},
+                 {"number": 20, "html_url": "https://x/pull/20", "title": "fix: alpha", "body": "Fixes ENGQA-1", "pull_request": {"merged_at": "2026-11-20T00:00:00Z"}}]
+        files = {9753: [{"filename": ".github/scripts/flake-autopilot/linear_ticket.py"}, {"filename": ".github/tests/flake-autopilot/test_linear_ticket.py"}],
+                 20: [{"filename": ".github/workflows/e2e-ginkgo.yaml"}, {"filename": "e2e/test_a.go"}]}
+
+        def api(path):
+            if path.startswith("search/issues"):
+                return {"items": items}
+            return files[int(path.split("/pulls/")[1].split("/")[0])]
+        with mock.patch("ticket_group.gh_api", side_effect=api), mock.patch("verify_fix.gh_api", side_effect=api):
+            self.assertEqual([p["number"] for p in merged_fixes("o/r", "ENGQA-1", spec([]))], [20],
+                             "ENGQA-1354: a CI PR that quoted the spec in an example comment was taken for its fix and the ticket moved to Ready for Release")
+
+        def failing(path):
+            if path.startswith("search/issues"):
+                return {"items": items[1:]}
+            raise subprocess.CalledProcessError(1, "gh")
+        with mock.patch("ticket_group.gh_api", side_effect=failing), mock.patch("verify_fix.gh_api", side_effect=failing), mock.patch("sys.stderr"):
+            self.assertEqual(merged_fixes("o/r", "ENGQA-1", spec([])), [], "an unreadable file list is no evidence of a fix")
+
 
     def test_closes_ticket(self):
         for text in ("Fixes ENGQA-1", "closes [ENGQA-1](https://linear.app/loft/issue/ENGQA-1)", "Resolved ENGQA-1.", "fix ENGQA-1 in the helper"):
@@ -302,7 +325,7 @@ class GroupTest(unittest.TestCase):
         looked.assert_called_once_with("o/r", "ENGQA-1", *quiet)
         later = [dict(q, leaf=n.split(" ", 1)[1]) for q, n in zip(quiet, names)]
         merged_later = {"number": 9, "html_url": "https://x/pull/9", "title": "fix: alpha", "body": "Fixes `Alpha does more`", "pull_request": {"merged_at": "2026-11-01T00:00:00Z"}}
-        with mock.patch("ticket_group.gh_api", return_value={"items": [merged_later]}) as api:
+        with mock.patch("ticket_group.gh_api", return_value={"items": [merged_later]}) as api, mock.patch("ticket_group.changes_the_code", return_value=True):
             self.assertEqual(verdict_of(result("many", matches=later), [], ".", "o/r")["verdict"], "ambiguous",
                              "a merged fix for the second test keeps the ticket open too; a Spec: line for it answers `fixed`")
         self.assertIn("does%20more", api.call_args_list[2][0][0], "the second test's text is searched too")
