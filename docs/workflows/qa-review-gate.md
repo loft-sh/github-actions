@@ -38,6 +38,7 @@ jobs:
       (github.event_name == 'workflow_run' && contains(fromJSON('["pull_request", "workflow_dispatch"]'), github.event.workflow_run.event))
     permissions:
       checks: write
+      statuses: write
       pull-requests: write
       contents: read
       actions: read

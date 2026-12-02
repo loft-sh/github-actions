@@ -1221,6 +1221,23 @@ def reconcile_override(repo, head, name, token, run_url):
     return True
 
 
+def mirror_status(repo, head, name, token, run_url):
+    """Repeat the newest `name` check-run on `head` as a commit status with the same name.
+    GitHub puts a check-run from the API into the oldest Actions check suite of the commit.
+    When the workflow of that suite runs again on the commit (an edited PR, a cancelled run),
+    GitHub hides the suite and the required check waits for a result for ever. A commit
+    status belongs to no suite, so the required check can always see it."""
+    runs = from_actions(gh_api([f"repos/{repo}/commits/{head}/check-runs?check_name={name}&filter=all&per_page=100"], token).get("check_runs"))
+    newest = max((run for run in runs if run.get("status") == "completed"), key=lambda run: run.get("id", 0), default=None)
+    if not newest:
+        return
+    gh_api([f"repos/{repo}/statuses/{head}", "-X", "POST"], token, {
+        "state": "success" if newest.get("conclusion") == "success" else "failure",
+        "context": name, "description": ((newest.get("output") or {}).get("title") or "")[:140],
+        "target_url": newest.get("html_url") or run_url,
+    })
+
+
 def wait_for_bot_pass(repo, sha, check_name, token, attempts=15, delay=20, sleep=time.sleep):
     """`bot_passed`, retried: the `opened` and `synchronize` gate jobs of one bot PR run in
     either order, so the import fix may arrive before the opened head carries its pass."""
@@ -1295,6 +1312,10 @@ def apply(decision, repo, token, qa_team, run_url, panel_login="loft-bot"):
             reconcile_override(repo, head, check["name"], token, run_url)
     if decision.get("reconcile"):
         reconcile_opener(repo, head, decision["reconcile"], None, token, run_url)
+    # Last, so the status repeats what the reconciliations above left on top.
+    for name in dict.fromkeys([check["name"] for check in checks] + [decision.get("reconcile")]):
+        if name:
+            mirror_status(repo, head, name, token, run_url)
     pr_number = decision["pr_number"]
     if decision.get("assign_author"):
         author = gh_api([f"repos/{repo}/pulls/{pr_number}"], token).get("user", {}).get("login")
