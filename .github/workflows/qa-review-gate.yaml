@@ -82,6 +82,7 @@ jobs:
     permissions:
       actions: write
       checks: read
+      statuses: read # a head with both checks and no status gets a run too
       pull-requests: read
       contents: read
     steps:
