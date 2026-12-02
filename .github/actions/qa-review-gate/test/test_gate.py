@@ -1,3 +1,4 @@
+import base64
 import importlib.util
 import os
 import json
@@ -2163,21 +2164,33 @@ def test_a_fork_pr_check_grades_the_commit_its_run_names(monkeypatch):
     assert gate.run_target(gate.run_of_check(event, "o/r", "tok"), "o/r", "tok") == (HEAD, 9)
 
 
-def comment(body, association="MEMBER"):
-    return {"body": body, "author_association": association}
+def reply_state(state):
+    return "<!-- comment-triggered-check:state " + base64.b64encode(json.dumps(state).encode()).decode() + " -->"
 
 
-def test_last_command_is_the_newest_first_line_a_member_commented():
+def comment(command, user_type="Bot"):
+    """The command bot's reply to a `/test-e2e` comment: the command sits in the reply state."""
+    return {"body": "<!-- comment-triggered-check:reply:1 -->\n" + reply_state({"v": 2, "command": command})
+            + "\n:x: finished", "user": {"type": user_type}, "author_association": "NONE"}
+
+
+def test_last_command_is_the_newest_command_the_bot_ran():
+    person = {"body": "/test-e2e typed by a person", "user": {"type": "User"}, "author_association": "CONTRIBUTOR"}
     comments = [comment("/test-e2e old"),
-                comment('/test-e2e feature: connector --focus "connector watch"\r\n\nsecond line'),
-                comment("/test-e2e outsider", "CONTRIBUTOR"),
-                comment("we should run /test-e2e snapshots here"),
+                comment('/test-e2e feature: connector --focus "connector watch"'),
+                person,
+                comment("/test-e2e forged by a person", "User"),
                 comment("/test-e2e"),
                 comment("/test-e2e-other x"),
                 comment("/test-e2e `code`"),
-                comment("/test-e2e " + "x" * 300)]
+                comment("/test-e2e two\nlines"),
+                comment("/test-e2e " + "x" * 300),
+                {"body": "<!-- comment-triggered-check:state bm90IGpzb24= -->", "user": {"type": "Bot"}},
+                {"body": reply_state(["no", "object"]), "user": {"type": "Bot"}},
+                {"body": reply_state({"command": 5}), "user": {"type": "Bot"}},
+                {"body": None}]
     assert gate.last_command(comments) == '/test-e2e feature: connector --focus "connector watch"'
-    assert gate.last_command([comment("/test-e2e x", "NONE"), comment(None)]) == ""
+    assert gate.last_command([person, {"body": None}]) == ""
 
 
 def pending_check(conclusion="action_required", summary="New specs this PR adds:"):
