@@ -215,7 +215,20 @@ A green `qa-review` from a verdict or an override also says that the check does 
 the PR still needs an approving review from a teammate.
 
 The action creates check-runs with the job's `GITHUB_TOKEN`; the caller grants
-`checks: write` and `pull-requests: write` (`actions: read` too for `ci`). It
+`checks: write`, `statuses: write` and `pull-requests: write` (`actions: read` too for `ci`).
+
+It repeats each check-run as a commit status with the same name. GitHub puts a check-run
+from the API into the oldest `github-actions` check suite of the commit. When the workflow
+of that suite runs again on the commit (an edited PR, a cancelled run), GitHub hides the
+suite, and the required check shows "Expected - Waiting for status to be reported" for
+ever. A commit status belongs to no suite. The status is `success` for a green check-run
+and `failure` for any other result; its text is the check title and its link opens the
+check-run.
+
+GitHub wants both to pass when a check-run and a status share a required name. Each write
+of the gate updates both, so they agree. A check-run changed by a caller on `v1`, which
+writes no status, leaves the status behind: move every caller of one repository to `v2`
+together, `main` first. To repair a PR, run its last gate run again from a `v2` caller. It
 never posts review comments. A `/qa-review` comment that changed nothing (a head
 the gate cannot tie to the comment, a login that may not override, a missing or unknown verb) gets one PR
 comment that says why.
@@ -225,11 +238,12 @@ comment that says why.
 ```yaml
 permissions:
   checks: write
+  statuses: write
   pull-requests: write
   contents: read
 
 steps:
-  - uses: loft-sh/github-actions/.github/actions/qa-review-gate@qa-review-gate/v1
+  - uses: loft-sh/github-actions/.github/actions/qa-review-gate@qa-review-gate/v2
     with:
       mode: ${{ github.event_name == 'pull_request_review' && 'review' || github.event_name == 'workflow_run' && 'ci' || github.event_name == 'pull_request' && 'bot' || 'comment' }}
       org-token: ${{ secrets.GH_ACCESS_TOKEN }}
@@ -249,7 +263,7 @@ checkout and the event filter.
 |   caller-workflow    | string |  false   |                                                                                    |                                           sweep mode without pr-number: the caller <br>workflow to start per PR, as <br>github.workflow_ref (owner/repo/.github/workflows/<file>@<ref>). Only this listing job <br>needs actions: write.                                            |
 |      check-name      | string |  false   |                                   `"qa-review"`                                    |                                                                                                                           Name of the verdict check-run.                                                                                                                            |
 |    e2e-workflows     | string |  false   |                                                                                    |                                     Comma-separated names of the e2e workflows <br>whose runs count for the test-run <br>check: the same list as the <br>caller's workflow_run trigger. Empty: only the <br>workflow of the run that finished.                                      |
-|     github-token     | string |  false   |                              `"${{ github.token }}"`                               |                                        Token for gh. The calling job <br>must grant checks: write and pull-requests: <br>write; ci mode also needs actions: <br>read, the sweep listing (sweep mode without pr-number) actions: <br>write.                                          |
+|     github-token     | string |  false   |                              `"${{ github.token }}"`                               |                                Token for gh. The calling job <br>must grant checks: write, statuses: write <br>and pull-requests: write; ci mode also <br>needs actions: read, the sweep listing <br>(sweep mode without pr-number) actions: write.                                 |
 |         mode         | string |   true   |                                                                                    | "review" (pull_request_review event), "comment" (issue_comment event), "ci" (workflow_run event of the e2e workflow), <br>"bot" (pull_request event: trusted bot PRs and the QA-scope check) or "sweep" (workflow_dispatch: the QA-scope check for every open PR without a check).  |
 |      org-token       | string |  false   |                                                                                    |                                                                              Token with read:org, used only to <br>read override-teams membership. GITHUB_TOKEN cannot; empty <br>disables the teams.                                                                               |
 |   override-logins    | string |  false   |                                                                                    |                                                                                              Comma-separated logins allowed to run /qa-review <br>override, on top of override-teams.                                                                                               |

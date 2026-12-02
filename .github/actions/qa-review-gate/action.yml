@@ -90,7 +90,7 @@ inputs:
     required: false
     default: ''
   github-token:
-    description: 'Token for gh. The calling job must grant checks: write and pull-requests: write; ci mode also needs actions: read, the sweep listing (sweep mode without pr-number) actions: write.'
+    description: 'Token for gh. The calling job must grant checks: write, statuses: write and pull-requests: write; ci mode also needs actions: read, the sweep listing (sweep mode without pr-number) actions: write.'
     required: false
     default: ${{ github.token }}
 

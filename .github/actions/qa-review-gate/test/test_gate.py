@@ -2168,6 +2168,14 @@ def reply_state(state):
     return "<!-- comment-triggered-check:state " + base64.b64encode(json.dumps(state).encode()).decode() + " -->"
 
 
+@pytest.fixture(autouse=True)
+def no_mirror_status(monkeypatch, request):
+    """The commit status repeats the check-run. The check-run tests count their own API calls,
+    so only the tests with `mirror_status` in the name run it."""
+    if "mirror_status" not in request.node.name:
+        monkeypatch.setattr(gate, "mirror_status", lambda *args, **kwargs: None)
+
+
 def comment(command, user_type="Bot"):
     """The command bot's reply to a `/test-e2e` comment: the command sits in the reply state."""
     return {"body": "<!-- comment-triggered-check:reply:1 -->\n" + reply_state({"v": 2, "command": command})
@@ -2254,3 +2262,48 @@ def test_apply_adds_the_last_command_so_the_sweep_and_the_regrade_get_it_too(mon
     assert "was `/test-e2e nightly`" in json.dumps(writes)
     text = SRC.read_text()
     assert text.count("add_last_command(") == 2  # the definition and the one call in apply()
+
+
+def test_mirror_status_repeats_the_newest_completed_check_run(monkeypatch):
+    def actions_run(run_id, conclusion, status="completed", app="github-actions"):
+        return {"app": {"slug": app}, "id": run_id, "status": status, "conclusion": conclusion,
+                "html_url": f"https://github.com/o/r/runs/{run_id}", "output": {"title": "QA review: " + "x" * 200}}
+    for conclusion, state in (("success", "success"), ("failure", "failure"), ("action_required", "failure")):
+        writes = []
+        def api(args, token, payload=None):
+            if payload is not None:
+                writes.append((args, payload))
+                return {}
+            return {"check_runs": [actions_run(5, "success"), actions_run(7, conclusion),
+                                   actions_run(8, None, status="in_progress"),
+                                   actions_run(9, "success", app="another-app")]}
+        monkeypatch.setattr(gate, "gh_api", api)
+        gate.mirror_status("o/r", "abc", "qa-review", "tok", "https://run")
+        assert writes == [(["repos/o/r/statuses/abc", "-X", "POST"], {
+            "state": state, "context": "qa-review", "description": ("QA review: " + "x" * 200)[:140],
+            "target_url": "https://github.com/o/r/runs/7"})]
+    writes = []
+    monkeypatch.setattr(gate, "gh_api", lambda args, token, payload=None: writes.append(payload) if payload else {"check_runs": []})
+    gate.mirror_status("o/r", "abc", "qa-review", "tok", "https://run")
+    assert writes == []  # no check-run from Actions on the head: nothing to repeat
+
+
+def test_apply_calls_mirror_status_last_for_each_check_it_handles(monkeypatch):
+    calls, runs = [], []
+    def api(args, token, payload=None):
+        if payload is not None and args[0] == "repos/o/r/check-runs":
+            runs.append({"app": {"slug": "github-actions"}, "id": len(runs) + 1, "status": "completed", **payload})
+            calls.append("check-run " + payload["name"])
+            return runs[-1]
+        if payload is not None and "/statuses/" in args[0]:
+            calls.append(f"status {payload['context']} {payload['state']}")
+            return {}
+        if "check-runs?check_name=" in args[0]:
+            return {"check_runs": [run for run in runs if f"check_name={run['name']}" in args[0]]}
+        return []
+    monkeypatch.setattr(gate, "gh_api", api)
+    decision = {"checks": [{"name": "qa-review", "head_sha": "abc", "conclusion": "success", "title": "QA review: passed", "summary": "s"},
+                           pending_check()["check"]], "request_qa_review": False, "pr_number": 7}
+    gate.apply(decision, "o/r", "tok", "", "https://run")
+    assert calls == ["check-run qa-review", "check-run qa-test-run", "status qa-review success", "status qa-test-run failure"]
+

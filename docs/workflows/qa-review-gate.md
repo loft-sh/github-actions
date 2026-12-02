@@ -38,10 +38,11 @@ jobs:
       (github.event_name == 'workflow_run' && contains(fromJSON('["pull_request", "workflow_dispatch"]'), github.event.workflow_run.event))
     permissions:
       checks: write
+      statuses: write
       pull-requests: write
       contents: read
       actions: read
-    uses: loft-sh/github-actions/.github/workflows/qa-review-gate.yaml@qa-review-gate/v1 # zizmor: ignore[unpinned-uses] -- internal loft-sh workflow, pinned by its own rolling tag by policy
+    uses: loft-sh/github-actions/.github/workflows/qa-review-gate.yaml@qa-review-gate/v2 # zizmor: ignore[unpinned-uses] -- internal loft-sh workflow, pinned by its own rolling tag by policy
     with:
       report-trees: 'ginkgo-report=,oss-ginkgo-report=staging/github.com/loft-sh/vcluster/'  # vcluster-pro only
     secrets:

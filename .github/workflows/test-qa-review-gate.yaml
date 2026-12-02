@@ -39,6 +39,7 @@ jobs:
     name: Smoke-test the reusable workflow from a caller
     permissions:
       checks: write
+      statuses: write
       pull-requests: write
       contents: read
       actions: write

@@ -140,6 +140,7 @@ jobs:
       queue: max
     permissions:
       checks: write
+      statuses: write # each check-run is repeated as a commit status; see mirror_status
       pull-requests: write
       contents: read
       actions: read # the e2e report; the sweep listing above is the one job that writes
