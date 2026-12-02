@@ -66,7 +66,16 @@ START="$BATS_TEST_DIRNAME/../src/start.sh"
 
 @test "start builds the label filter checker and passes it to start.sh" {
   grep -Fq 'go-version-file: ${{ github.action_path }}/src/labelfilter/go.mod' "$ACTION"
-  grep -Fq 'go build -C "${{ github.action_path }}/src/labelfilter" -o "$RUNNER_TEMP/labelfilter" .' "$ACTION"
+  grep -Fq 'rm -f "$RUNNER_TEMP/labelfilter" && go build -C "${{ github.action_path }}/src/labelfilter" -o "$RUNNER_TEMP/labelfilter" .' "$ACTION"
   grep -Fq 'INPUT_LABELFILTER_BIN: ${{ runner.temp }}/labelfilter' "$ACTION"
   grep -Fq 'LABELFILTER_BIN="${INPUT_LABELFILTER_BIN:-}"' "$START"
+}
+
+@test "a failed Go setup or build cannot stop start mode" {
+  for step in "Set up Go" "Build the label filter checker"; do
+    run yq -r ".runs.steps[] | select(.name == \"$step\") | .\"continue-on-error\"" "$ACTION"
+    [ "$output" = "true" ]
+  done
+  run yq -r '.runs.steps[] | select(.name == "Build the label filter checker") | .env | to_entries | map(.key + "=" + .value) | join(",")' "$ACTION"
+  [ "$output" = "GOFLAGS=,GOWORK=off" ]
 }

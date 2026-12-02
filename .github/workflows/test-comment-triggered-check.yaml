@@ -158,6 +158,47 @@ jobs:
           [[ "$SHOULD_RUN" == "false" ]]
           [[ "$GUIDANCE" == *"Invalid set operation"* ]]
 
+      - name: A filter that breaks only once wrapped is refused through the built checker
+        id: wrapped-filter
+        uses: ./.github/actions/comment-triggered-check
+        with:
+          mode: start
+          comment-body: '/test-e2e /snapshots'
+          comment-author: someone
+          author-association: MEMBER
+          pr-number: '1'
+
+      - name: Verify the wrapped filter was refused with Ginkgo's reason
+        env:
+          REASON: ${{ steps.wrapped-filter.outputs.reason }}
+          GUIDANCE: ${{ steps.wrapped-filter.outputs.reason-guidance }}
+        run: |
+          echo "reason=$REASON guidance=$GUIDANCE"
+          [[ "$REASON" == "malformed-filter" ]]
+          [[ "$GUIDANCE" == *"Mismatched '('"* ]]
+
+      # No module cache and no proxy, so the checker build fails.
+      - name: A failed checker build does not stop start mode
+        id: build-fails
+        uses: ./.github/actions/comment-triggered-check
+        env:
+          GOMODCACHE: ${{ runner.temp }}/empty-modcache
+          GOPROXY: 'off'
+        with:
+          mode: start
+          comment-body: '/test-e2e snapshots'
+          comment-author: someone
+          author-association: CONTRIBUTOR
+          pr-number: '1'
+
+      - name: Verify start mode ran past the missing checker
+        env:
+          REASON: ${{ steps.build-fails.outputs.reason }}
+        run: |
+          echo "reason=$REASON"
+          [[ ! -e "$RUNNER_TEMP/labelfilter" ]]
+          [[ "$REASON" == "insufficient-permission" ]]
+
       - name: An outsider cannot run the command
         id: outsider
         uses: ./.github/actions/comment-triggered-check

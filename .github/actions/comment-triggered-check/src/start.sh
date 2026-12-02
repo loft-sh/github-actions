@@ -207,8 +207,8 @@ if ! filter_is_balanced "$filter"; then
   finish_and_exit
 fi
 
-# Ginkgo itself would reject the filter only after the caller built and set up everything.
-if ! filter_parse_error "$filter"; then
+# Callers run Ginkgo on `(<filter>) && ...`, so the wrapped form is what must parse.
+if ! filter_parse_error "($filter)"; then
   reason="malformed-filter"
   echo "::notice::${command_word} filter cannot be parsed by Ginkgo: ${FILTER_PARSE_ERROR}"
   finish_and_exit

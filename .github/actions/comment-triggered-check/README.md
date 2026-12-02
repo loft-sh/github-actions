@@ -437,7 +437,7 @@ jobs:
       key: ${{ steps.cmd.outputs.concurrency-key }}
       check-run-id: ${{ steps.cmd.outputs.check-run-id }}
     steps:
-      - uses: loft-sh/github-actions/.github/actions/comment-triggered-check@comment-triggered-check/v1
+      - uses: loft-sh/github-actions/.github/actions/comment-triggered-check@comment-triggered-check/v2
         id: cmd
         with:
           mode: start
@@ -470,7 +470,7 @@ jobs:
     if: always() && needs.prepare.outputs.check-run-id != ''
     runs-on: ubuntu-latest
     steps:
-      - uses: loft-sh/github-actions/.github/actions/comment-triggered-check@comment-triggered-check/v1
+      - uses: loft-sh/github-actions/.github/actions/comment-triggered-check@comment-triggered-check/v2
         with:
           mode: finish
           check-run-id: ${{ needs.prepare.outputs.check-run-id }}
@@ -542,7 +542,13 @@ wrapper, and since Ginkgo binds `&&` tighter than `||`, `a) || x` would place
 `malformed-filter` also means Ginkgo cannot parse the filter, for example a
 key-value label written without a set operation (`feature: snapshots` instead of
 `feature: containsAny snapshots`). Start mode sets up Go and builds a small
-checker from `src/labelfilter`, which calls Ginkgo's own `types.ParseLabelFilter`.
-The `reason-guidance` output then carries Ginkgo's reason. A broken checker only
-logs a warning, so it cannot refuse every command. The Go that start mode sets
-up stays on the job's `PATH` for later steps.
+checker from `src/labelfilter`, which calls Ginkgo's own `types.ParseLabelFilter`
+on the wrapped form `(<filter>)`, so `/snapshots` is refused too. The
+`reason-guidance` output then carries Ginkgo's reason. A failed Go setup, a
+failed build or a broken checker only logs a warning, so it cannot refuse every
+command.
+
+The parse check arrived in `v2`, because start mode now downloads Go and the
+checker's modules, which needs network egress. `v1` does not check the parse.
+Setting up Go also puts it on the job's `PATH`. That is a side effect, not part
+of the contract, so later steps must not rely on it.

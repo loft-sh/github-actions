@@ -645,9 +645,18 @@ created() { calls_matching "POST"; }
 # checker <exit> <stdout> — a stand-in for the Go label filter checker.
 checker() {
   export INPUT_LABELFILTER_BIN="$BATS_TEST_TMPDIR/labelfilter"
-  printf '#!/usr/bin/env bash\nprintf "%%s" "$CHECKER_OUT"\nexit %s\n' "$1" > "$INPUT_LABELFILTER_BIN"
+  printf '#!/usr/bin/env bash\nprintf "%%s" "$1" > "$CHECKER_ARG"\nprintf "%%s" "$CHECKER_OUT"\nexit %s\n' "$1" > "$INPUT_LABELFILTER_BIN"
   chmod +x "$INPUT_LABELFILTER_BIN"
-  export CHECKER_OUT="$2"
+  export CHECKER_OUT="$2" CHECKER_ARG="$BATS_TEST_TMPDIR/checker-arg"
+}
+
+@test "the checker gets the filter wrapped in parentheses, as callers run it" {
+  export INPUT_COMMENT_BODY='/test-e2e /snapshots'
+  checker 1 "Mismatched '(' - could not find matching ')'."
+  run bash "$SCRIPT"
+  [ "$(cat "$CHECKER_ARG")" = "(/snapshots)" ]
+  [ "$(kv reason)" = "malformed-filter" ]
+  [ "$(call_count)" -eq 0 ]
 }
 
 @test "a filter Ginkgo cannot parse is refused before any API call" {

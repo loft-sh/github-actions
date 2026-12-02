@@ -18,6 +18,7 @@ func TestParseError(t *testing.T) {
 		{filter: `"managementv1: audit"`, reason: `Invalid set operation 'audit"'`},
 		{filter: "managementv1: audit", reason: "Invalid set operation 'audit'"},
 		{filter: "core && ", reason: "Unexpected EOF"},
+		{filter: "(/snapshots)", reason: "Mismatched '('"},
 	}
 
 	for _, tt := range tests {
