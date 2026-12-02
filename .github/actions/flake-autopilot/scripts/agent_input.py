@@ -22,8 +22,8 @@ STATE_LINE = re.compile(r"^\S{1,3} (?:\[[A-Z]+\] )?\[[0-9.]+ seconds\]$")
 MAX_BLOCKS = 3
 MAX_BLOCK_LINES = 400
 MAX_RAW_BLOCK_LINES = 4000  # a block with no separator after it (a cut-off log) stops here before the head-and-tail cut
-# The whole group's excerpts share this budget: the agent re-emits the input through its write tool.
-MAX_GROUP_EXCERPT_CHARS = 60000  # job-log excerpts and report entries of a group's specs, in all: the lead retypes the input byte for byte
+# Bound the job-log excerpts and report entries the agents read for each group.
+MAX_GROUP_EXCERPT_CHARS = 60000
 
 PROMPT_TEMPLATE = (
     "A spec of the {repo} nightly e2e run failed. The input is one group of failed "

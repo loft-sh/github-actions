@@ -379,8 +379,8 @@ class TextTest(unittest.TestCase):
                 ("9100", "attention", f"{fix(9100)} is already in this run's commit and the spec still failed, so that fix did not hold"),
                 ("9200", "quiet", f"fixed by {fix(9200)}, which reached `release-5.0` after this run's commit with {fix(9210)}. The next tag has it"),
                 ("9700", "quiet", f"fixed by {fix(9700)}, which reached `release-5.0` after this run's commit. The next tag has it"),
-                ("9300", "attention", f"fixed on main by {fix(9300)}, its backport {fix(9310)} to `release-5.0` is still open"),
-                ("9400", "attention", f"fixed on main by {fix(9400)}, not in `release-5.0`: needs a backport"),
+                ("9300", "attention", f"fixed on main by {fix(9300)}. Backport {fix(9310)} to `release-5.0` is open, not merged yet"),
+                ("9400", "attention", f"fixed on main by {fix(9400)}, not in `release-5.0`. Needs a backport"),
                 ("9500", "attention", f"a fix is open in {fix(9500)}, not merged on main yet"),
                 ("9600", "attention", f"fixed on main by {fix(9600)}, I could not check whether `release-5.0` has it")):  # still a pull request link
             self.assertEqual(line({**base, "fixed_by": f"https://github.com/{REPO}/pull/{number}"}),
@@ -495,7 +495,7 @@ class TextTest(unittest.TestCase):
         self.assertEqual(entry(plain, "needs-backport", known={"specs": {}})[1], verdict + main_nights)
         named = {**plain, "fixed_by": "#9601"}
         self.assertEqual(entry(named, "needs-backport")[1],
-                         f"• *db-connector* → fixed on main by <https://github.com/{REPO}/pull/9601|PR #9601>, not in `release-5.0`: needs a backport. "
+                         f"• *db-connector* → fixed on main by <https://github.com/{REPO}/pull/9601|PR #9601>, not in `release-5.0`. Needs a backport. "
                          f"The readiness poll gives up too early.{main_nights}", "the fixer named it for this failure: that is the evidence, and the phrase is not repeated")
         on_main = slack_thread.group_entry({"label": "feature: db-connector", "result": named}, {}, REPO, group=group, known=known)[1]
         self.assertTrue(on_main.endswith(" · an earlier fix, PR #9601, was merged"), "a run on main keeps the phrase as it was")
@@ -545,6 +545,53 @@ class TextTest(unittest.TestCase):
         answer = {"label": "feature: a", "result": {"classification": "flaky", "action_taken": "none", "escalated": False, "root_cause": "x"}}
         self.assertTrue(slack_thread.group_entry(answer, {}, REPO, group=spec(["failed"] + ["passed"] * 13), rel=FakeLine())[1].endswith(" · no failure in the last 13 nights on main"))
         self.assertTrue(slack_thread.group_entry(answer, {}, REPO, group=spec(["failed"] + ["passed"] * 13))[1].endswith(" · failed 9 of the last 14 nights"))
+
+    def test_a_release_run_puts_specs_with_the_same_fix_on_one_line_and_keeps_a_spec_that_needs_a_person_on_its_own(self):
+        fix = lambda n: f"<https://github.com/{REPO}/pull/{n}|PR #{n}>"  # noqa: E731
+        rel = FakeLine(states={"9551": {"state": "needs-backport"}, "45aaa20a81": {"state": "needs-backport", "pr": 9551, "url": f"https://github.com/{REPO}/pull/9551"},
+                               "9382": {"state": "backport-open", "backport": 9543, "backport_url": f"https://github.com/{REPO}/pull/9543"}})
+        spec = lambda label, name, fails: {"label": label, "spec": name, "specs": [{"full_name": name, "history": ["failed"] + ["failed"] * fails + ["passed"] * (12 - fails)}]}  # noqa: E731
+        groups = [spec("feature: audit-iam", "Audit A", 0), spec("feature: connected-cluster", "Direct endpoint", 1), spec("feature: audit-iam", "Audit B", 0),
+                  spec("feature: audit-iam", "Audit C", 2), spec("feature: audit-iam", "Audit D", 0), spec("feature: audit-iam", "Audit E", 0)]
+        base = {"classification": "flaky", "action_taken": "none", "escalated": False, "root_cause": "The setup connects without TLS"}
+        results = [{**base, "fixed_by": "45aaa20a81"}, {**base, "fixed_by": "#9382", "ticket_url": "https://linear.app/loft/issue/ENGPLAT-1459/x"},
+                   {**base, "fixed_by": f"https://github.com/{REPO}/pull/9551"}, {**base, "fixed_by": "#9551"},
+                   {**base, "classification": "bug", "escalated": True, "owner_team": "ENGCP", "root_cause": "The audit backend drops events"},
+                   {**base, "fixed_by": "#9551", "unsure": "I could not read the RDS logs."}]
+        answers = [{"label": g["label"], "spec": g["spec"], "result": r} for g, r in zip(groups, results)]
+        text = report_text("43925321013", groups, answers, "https://x/run", "S0QA", {"ENGCP": "S0CP"}, repo=REPO, nightly_url=RUN, rel=rel).split("\n")
+        self.assertEqual(text, [
+            f"🤖 *Flake fixer report* · `v5.0.0-rc.7` <{RUN}|nightly run 43925321013> · 6 failed specs, triage only", "",
+            f"• *audit-iam* (3 specs): fixed on main by {fix(9551)}, not in `release-5.0`. Needs a backport.",
+            f"• *connected-cluster* (1 spec): fixed on main by {fix(9382)}. Backport {fix(9543)} to `release-5.0` is open, not merged yet.",
+            "• `Audit D`",
+            "    *audit-iam* → product bug, reported here first, no issue filed for <!subteam^S0CP>. The audit backend drops events. · no failure in the last 12 nights on main",
+            "• `Audit E`",
+            f"    *audit-iam* → fixed on main by {fix(9551)}, not in `release-5.0`. Needs a backport. The setup connects without TLS. · no failure in the last 12 nights on main. "
+            "Not sure: I could not read the RDS logs.", "",
+            "Spec names and details: <https://x/run|Autopilot run> · cc <!subteam^S0QA>"],
+            "a commit and a pull request that are the same fix share a line; a question or a doubt keeps the spec's own line, with its name")
+        self.assertRegex(text[0], slack_thread.report_marker("43925321013"), "a second run still finds this report and posts nothing")
+        quiet = FakeLine(states={"9551": {"state": "after-run"}})
+        done = report_text("1", groups[:1], [{**answers[0], "result": {**base, "fixed_by": "#9551"}}], "u", "", {}, repo=REPO, rel=quiet)
+        self.assertIn(f"• *audit-iam* (1 spec): fixed by {fix(9551)}, which reached `release-5.0` after this run's commit. The next tag has it.\n\nNo action needed.", done)
+        rejected = {**answers[0], "result": {**base, "fixed_by": "#9551", "reason": "fix rejected: the council objected"}}
+        self.assertNotIn("(1 spec)", report_text("1", groups[:1], [rejected], "u", "", {}, repo=REPO, rel=quiet), "a rejected fix needs a person")
+        held = FakeLine(states={"9551": {"state": "in-run"}})
+        two = [{**answers[0], "result": {**base, "fixed_by": "#9551"}}, {**answers[2], "result": {**base, "fixed_by": "#9551"}}]
+        text = report_text("1", [groups[0], groups[2]], two, "u", "", {}, repo=REPO, rel=held)
+        self.assertEqual((text.count("• `Audit A`"), text.count("• `Audit B`"), "(2 specs)" in text), (1, 1, False),
+                         "a fix the run's commit already had did not hold: each spec keeps its own line with its name")
+        ticket = {**base, "ticket_url": "https://linear.app/loft/issue/ENGCP-2200/x"}
+        self.assertTrue(report_text("1", groups[:1], [{**answers[0], "result": ticket}], "u", "", {}, repo=REPO, rel=quiet).endswith(
+            "• *audit-iam* (1 spec): already tracked in <https://linear.app/loft/issue/ENGCP-2200/x|ENGCP-2200>, nothing new filed.\n\nNo action needed.\nSpec names and details: <u|Autopilot run> · cc @qa-team"),
+            "a spec an open ticket already tracks needs nothing from QA")
+        known = {"specs": {"Audit A": {"flags": {"merged_fix": 9400}}, "Audit B": {"flags": {"open_issue": "ENGQA-9"}, "issues": [{"id": "ENGQA-9", "url": ""}]}}}
+        lines = report_text("1", [groups[0], groups[2]], [{**answers[0], "result": {**base, "fixed_by": "#9551"}}, {**answers[2], "result": {**base, "fixed_by": "#9551"}}],
+                            "u", "", {}, repo=REPO, known=known, rel=FakeLine(states={"9551": {"state": "needs-backport"}, "9400": {"state": "needs-backport"}})).split("\n")
+        self.assertEqual(lines[2:4], [f"• *audit-iam* (1 spec): fixed on main by {fix(9551)}, not in `release-5.0`. Needs a backport. · an earlier fix for this test, PR #9400, was merged and is not in `release-5.0`",
+                                      f"• *audit-iam* (1 spec): fixed on main by {fix(9551)}, not in `release-5.0`. Needs a backport. · ENGQA-9 is open"],
+                         "what is known about a spec stays on its line, so specs with different context do not share one")
 
     def test_a_url_the_agent_made_up_is_not_used_and_does_not_lose_the_report(self):
         teams = {}
@@ -962,7 +1009,7 @@ class ReportTest(unittest.TestCase):
             with open(out) as f:
                 return code, json.load(f)
 
-    def test_a_release_run_reports_every_spec_on_its_own_even_under_one_feature(self):
+    def test_a_release_run_keeps_each_spec_s_answer_even_under_one_feature(self):
         spec = lambda name, history: {"label": "feature: storage", "spec": name, "specs": [{"full_name": name, "history": history}]}  # noqa: E731
         groups = [spec("Storage snapshots a <volume>", ["failed"] + ["passed"] * 13), spec("Storage restores a volume", ["failed", "failed"] + ["passed"] * 12)]
         flaky = {"classification": "flaky", "action_taken": "none", "escalated": False, "root_cause": "The wait is shorter than the snapshot takes"}
@@ -981,14 +1028,14 @@ class ReportTest(unittest.TestCase):
                          "two specs of one feature share a label; each keeps its own answer, in the selection's order")
         skipped = [{"label": "feature: storage", "spec": "Storage clones a volume", "specs": [], "covered": [{"full_name": "Storage clones a volume"}], "skipped": "open PR #7"}]
         text = report_text("1", groups, answers, "u", "", {}, skipped, repo=REPO, rel=FakeLine()).split("\n")
-        self.assertEqual(text[1:9], [
-            "3 failed specs · release run, triage only: no fix PR and no ticket", "",
+        self.assertEqual(text, [
+            "🤖 *Flake fixer report* · `v5.0.0-rc.7` nightly run 1 · 3 failed specs, triage only", "",
             "• `Storage snapshots a &lt;volume&gt;`",
             "    *storage* → flaky test, no fix for this failure on main yet and none written in a release run. The wait is shorter than the snapshot takes. · no failure in the last 13 nights on main",
-            "• `Storage restores a volume`",
-            "    *storage* → already tracked in <https://linear.app/loft/issue/ENGCP-2200/x|ENGCP-2200>, nothing new filed · failed 1 of the last 13 nights on main",
+            "• *storage* (1 spec): already tracked in <https://linear.app/loft/issue/ENGCP-2200/x|ENGCP-2200>, nothing new filed.",
             "• `Storage clones a volume`",
-            "    *storage* → skipped, open PR #7"])
+            "    *storage* → skipped, open PR #7", "",
+            "Spec names and details: <u|Autopilot run> · cc @qa-team"])
         self.assertEqual(slack_thread.load_answers([{"label": "feature: storage"}], ""), [{"label": "feature: storage", "result": None}], "a group on main has no spec key")
 
     def test_a_release_run_with_no_alert_gets_the_report_as_its_own_message_once(self):
@@ -1003,10 +1050,9 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(result["reason"], "no alert for nightly run 42538087111 in the channel, posted the report as its own message")
         self.assertNotIn("thread_ts", post[1], "a message of its own, not a reply")
         self.assertEqual(post[1]["text"].split("\n"), [
-            f"🤖 *Flake fixer report* · <{RUN}|nightly run 42538087111> on `v5.0.0-rc.7` (release-5.0)",
-            "1 failed spec · release run, triage only: no fix PR and no ticket", "",
+            f"🤖 *Flake fixer report* · `v5.0.0-rc.7` <{RUN}|nightly run 42538087111> · 1 failed spec, triage only", "",
             "• *auto-nodes* → product bug, reported here first, no issue filed for <!subteam^S0CP>. Karpenter never creates the node claim. · no failure in the last 13 nights on main",
-            "", f"<https://x/run|Autopilot run> · cc {QA}"])
+            "", f"Spec names and details: <https://x/run|Autopilot run> · cc {QA}"])
         own = reply(post[1]["text"], "7.0")
         send = FakeSlack([page([own])])
         send.replies = {"ok": True, "messages": [own]}
@@ -1026,7 +1072,7 @@ class ReportTest(unittest.TestCase):
         _, result = self.run_report(send, env, groups, answers, release=RELEASE)
         (post,) = send.posts()
         self.assertEqual((result["posted"], post[1]["thread_ts"]), (True, "5.0"))
-        self.assertIn("on `v5.0.0-rc.7` (release-5.0)", post[1]["text"])
+        self.assertIn(f"`v5.0.0-rc.7` <{RUN}|nightly run 42538087111>", post[1]["text"])
         self.assertIn("• *auto-nodes* → infra, The runner lost its network. Nothing filed", post[1]["text"])
         send = FakeSlack([page([])])
         _, result = self.run_report(send, env, [], [], stop_reason="too-many-failures: 23 specs failed, limit 8", release=RELEASE)

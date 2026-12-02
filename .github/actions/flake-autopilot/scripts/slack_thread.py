@@ -452,9 +452,10 @@ EARLIER_STATE = {"in-run": " and is in this run's commit", "after-run": " and re
                  "backport-open": ", its backport to {branch} is still open", "needs-backport": " and is not in {branch}"}
 
 
-def context_tail(group, known, line="", rel=None):
+def context_tail(group, known, line="", rel=None, nights=True):
     """What the reader should know next to the verdict. In a release run the bot's older merged fix for the spec is
-    context only, with what the release branch has of it: it was matched by the spec's name, not by this failure."""
+    context only, with what the release branch has of it: it was matched by the spec's name, not by this failure.
+    `nights` False leaves out how the spec did in the nightlies, which differs between specs that share a line."""
     issue, phrase = tracked(group, known)
     if issue and re.search(re.escape(issue) + r"(?!\d)", line):  # the verdict already links that ticket, not one it is a prefix of
         phrase = ""
@@ -464,7 +465,39 @@ def context_tail(group, known, line="", rel=None):
     elif earlier:
         state = EARLIER_STATE.get(rel.fix_state(("pr", earlier.group(1)))["state"], "")
         phrase = f"an earlier fix for this test, PR #{earlier.group(1)}, was merged" + state.format(branch=f"`{slack_escape(rel.branch)}`")
-    return "".join(f" · {p}" for p in (on_main(group) if rel else recurrence(group), phrase) if p)
+    history = (on_main(group) if rel else recurrence(group)) if nights else ""
+    return "".join(f" · {p}" for p in (history, phrase) if p)
+
+
+def release_fix(ref, repo, rel):
+    """(state, text): what the release line has of the fix `ref` the fixer put in `fixed_by`, see ReleaseLine.fix_state."""
+    found, branch = rel.fix_state(ref), f"`{slack_escape(rel.branch)}`"
+    number = found.get("pr") or (ref[1] if ref[0] == "pr" else "")  # a lookup that failed still knows which kind was named
+    fix = (link(found.get("url") or f"https://github.com/{repo}/pull/{number}", f"PR #{number}") if number
+           else link(f"https://github.com/{repo}/commit/{ref[1]}", f"commit {ref[1][:10]}"))
+    backport = link(found.get("backport_url"), f"PR #{found['backport']}") if found.get("backport") else ""
+    return found["state"], {
+        "in-run": f"{fix} is already in this run's commit and the spec still failed, so that fix did not hold",
+        "after-run": f"fixed by {fix}, which reached {branch} after this run's commit{f' with {backport}' if backport else ''}. The next tag has it",
+        "backport-open": f"fixed on main by {fix}. Backport {backport} to {branch} is open, not merged yet",
+        "needs-backport": f"fixed on main by {fix}, not in {branch}. Needs a backport",
+        "not-merged": f"a fix is open in {fix}, not merged on main yet",
+    }.get(found["state"], f"fixed on main by {fix}, I could not check whether {branch} has it")
+
+
+def shared_verdict(a, repo, rel):
+    """(kind, text) for a release run's spec whose line needs nothing of its own, so specs with the same fix or ticket
+    share one line: a fix in `fixed_by` or an existing issue, with no question, doubt, guard or rejected fix, and not a
+    fix the run's commit already had. None otherwise; that spec keeps its own line with its name, see release_verdict."""
+    if a.get("guard") or a.get("escalated") or a.get("action_taken") != "none" or REJECTED.search(a.get("reason") or "") or doubt(a):
+        return None
+    ref, ticket = fixed_ref(a, repo), a.get("ticket_url") or ""
+    if ref:
+        state, text = release_fix(ref, repo, rel)
+        return None if state == "in-run" else ("quiet" if state == "after-run" else "attention", text)
+    if TICKET_URL.match(ticket):
+        return "quiet", f"already tracked in {link(ticket, ISSUE_ID.search(ticket).group(1))}, nothing new filed"
+    return None
 
 
 def release_verdict(label, a, fact, tags, repo, rel):
@@ -472,7 +505,7 @@ def release_verdict(label, a, fact, tags, repo, rel):
     the fix it put in `fixed_by`, or its classification with nothing filed. None when the usual line fits (an existing
     issue, infra). Only `fixed_by` makes a spec fixed: a fix the reason names is shown for QA to check, because prose
     can name an older pull request for another failure."""
-    cls, branch, who = a.get("classification"), f"`{slack_escape(rel.branch)}`", f" for {tags}" if tags else ""
+    cls, who = a.get("classification"), f" for {tags}" if tags else ""
     rejected = bool(REJECTED.search(a.get("reason") or ""))
     if a.get("guard"):
         return "attention", f"{label} ⚠️ the fixer {slack_escape(a['guard'])} in a triage-only run. Please check that nothing was opened"
@@ -485,23 +518,12 @@ def release_verdict(label, a, fact, tags, repo, rel):
                  else link(f"https://github.com/{repo}/commit/{value}", f"commit {value[:10]}"))
         check = f" The reason names {named} as a fix, but `fixed_by` is empty: please check whether it fixes this failure."
     if ref:
-        found = rel.fix_state(ref)
-        number = found.get("pr") or (ref[1] if ref[0] == "pr" else "")  # a lookup that failed still knows which kind was named
-        fix = (link(found.get("url") or f"https://github.com/{repo}/pull/{number}", f"PR #{number}") if number
-               else link(f"https://github.com/{repo}/commit/{ref[1]}", f"commit {ref[1][:10]}"))
-        backport = link(found.get("backport_url"), f"PR #{found['backport']}") if found.get("backport") else ""
-        text = {
-            "in-run": f"{fix} is already in this run's commit and the spec still failed, so that fix did not hold",
-            "after-run": f"fixed by {fix}, which reached {branch} after this run's commit{f' with {backport}' if backport else ''}. The next tag has it",
-            "backport-open": f"fixed on main by {fix}, its backport {backport} to {branch} is still open",
-            "needs-backport": f"fixed on main by {fix}, not in {branch}: needs a backport",
-            "not-merged": f"a fix is open in {fix}, not merged on main yet",
-        }.get(found["state"], f"fixed on main by {fix}, I could not check whether {branch} has it")
+        state, text = release_fix(ref, repo, rel)
         ask = ""
         if a.get("escalated"):  # the fixer still has a question only a person can answer
             question = slack_escape(question_of(a.get("reason") or "")) or "see the run"
             ask = f" A person is needed{f' ({tags})' if tags else ''}: {sentence(question)}"
-        return "quiet" if found["state"] == "after-run" and not ask else "attention", f"{label} {text}. {sentence(fact)}{ask}"
+        return "quiet" if state == "after-run" and not ask else "attention", f"{label} {text}. {sentence(fact)}{ask}"
     if a.get("ticket_url"):
         return None
     if cls == "infra":  # the usual infra line reads a fix from the reason, a release line never does
@@ -603,14 +625,37 @@ def run_name(run_id, nightly_url, rel=None):
     return f"{name} on `{ref}`" + (f" ({branch})" if branch != ref else "")
 
 
+def release_entries(answers, by_key, teams, repo, states, known, rel):
+    """A release run's lines in the selection's order. Specs of one feature with the same fix or ticket and nothing of
+    their own to say share one line with their count, `• *audit-iam* (3 specs): fixed on main by PR #9551, ...`; every
+    other spec keeps its own line with its name and the fixer's reason or question, see group_entry."""
+    rows, counts = [], {}
+    for a in answers:
+        group = by_key.get((a.get("label"), a.get("spec")))
+        found = shared_verdict(a["result"], repo, rel) if a.get("result") else None
+        if not found:
+            rows.append(("own", group_entry(a, teams, repo, states, group, known, rel)))
+            continue
+        kind, text = found
+        key = (label_of(a.get("label")), kind, f"{text}.{context_tail(group, known, text, rel, nights=False)}")
+        if key not in counts:
+            rows.append(("shared", key))
+        counts[key] = counts.get(key, 0) + 1
+    return [entry if how == "own" else (entry[1], f"• *{entry[0]}* ({counts[entry]} spec{'s' if counts[entry] != 1 else ''}): {entry[2]}")
+            for how, entry in rows]
+
+
 def report_text(run_id, groups, answers, run_url, qa_group, teams, skipped=(), repo="", states=None, nightly_url="", known=None, rel=None):
     specs = sum(len(g.get("specs") or []) + len(g.get("covered") or []) for g in list(groups) + list(skipped))
     total = len(groups) + len(skipped)
-    count = f"{specs} failed spec{'s' if specs != 1 else ''}"  # a release run has one line per spec, so no group count
-    lines = [f"🤖 *Flake fixer report* · {run_name(run_id, nightly_url, rel)}",
-             f"{count} · release run, triage only: no fix PR and no ticket" if rel else f"{count} in {total} group{'s' if total != 1 else ''}", ""]
+    count = f"{specs} failed spec{'s' if specs != 1 else ''}"
+    if rel:
+        lines = [f"🤖 *Flake fixer report* · `{slack_escape(rel.ref)}` {link(nightly_url, f'nightly run {run_id}')} · {count}, triage only", ""]
+    else:
+        lines = [f"🤖 *Flake fixer report* · {run_name(run_id, nightly_url)}", f"{count} in {total} group{'s' if total != 1 else ''}", ""]
     by_key = {(g.get("label"), g.get("spec")): g for g in groups}
-    entries = [group_entry(a, teams, repo, states, by_key.get((a.get("label"), a.get("spec"))), known, rel) for a in answers]
+    entries = (release_entries(answers, by_key, teams, repo, states, known, rel) if rel else
+               [group_entry(a, teams, repo, states, by_key.get((a.get("label"), a.get("spec"))), known) for a in answers])
     entries += [("quiet" if str(g.get("skipped") or "").startswith("open PR #") else "attention", f"{bullet(g)} skipped, {slack_escape(g.get('skipped'))}")
                 for g in skipped]
     kinds = {kind for kind, _ in entries}
@@ -619,7 +664,7 @@ def report_text(run_id, groups, answers, run_url, qa_group, teams, skipped=(), r
         lines.append("I reply here when a PR is ready for review or needs a person.")
     elif kinds == {"quiet"}:
         lines.append("No action needed.")
-    lines.append(f"{link(run_url, 'Autopilot run')} · cc {tag(qa_group)}")
+    lines.append(f"{'Spec names and details: ' if rel else ''}{link(run_url, 'Autopilot run')} · cc {tag(qa_group)}")
     return "\n".join(lines)
 
 

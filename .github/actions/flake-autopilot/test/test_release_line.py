@@ -83,6 +83,24 @@ class BackportsOfTest(unittest.TestCase):
                        ("cherry-pick-third", "fix #9767 by hand"))
         self.assertEqual([p["number"] for p in backports_of(prs, 9767)], [0])
 
+    def test_a_backport_made_by_hand_names_the_number_in_its_title_or_branch(self):
+        prs = self.prs(("bp50-9382-9338", "[release-5.0] test(e2e): backport #9382 and #9338"), ("fix-audit", "Backport of #9382"),
+                       ("bp50-9338", "x"), ("backport-9382", "x"), ("fix-9382-audit", "x"), ("bp50-93820", "backport #93820"),
+                       ("fix-audit", "follow-up to #9382"), ("bp9382", "x"), ("bp50-9382abc", "x"), ("BP50-9382", "x"), ("fix-audit", "Back-port of #9382"))
+        self.assertEqual([p["number"] for p in backports_of(prs, 9382)], [0, 1, 3, 9, 10],
+                         "#9543 was a hand-made backport of #9382 and the release report said it needs one")
+        self.assertEqual([p["number"] for p in backports_of(prs, 9338)], [0, 2])
+        self.assertEqual(backports_of(prs, 50), [], "the 50 of bp50 is the release, not a pull request")
+        bot = self.prs(("backport/release-5.0/pr-9056", "x"), ("backport/release-4.10/engnode-601", "x"))
+        self.assertEqual([backports_of(bot, n) for n in (5, 0, 4, 10, 601)], [[]] * 5, "the bot's release-x.y branch is no hand-made backport of PR #5, #0, #4, #10 or #601")
+        self.assertEqual([p["number"] for p in backports_of(bot, 9056)], [0], "the bot's own pr-<n> still counts")
+
+    def test_a_hand_made_open_backport_is_named(self):
+        api = FakeGitHub([pr(9382, merged="2026-11-17", merge_sha="m9382")],
+                         release_prs=[pr(9543, "release-5.0", state="open", branch="bp50-9382-9338", title="[release-5.0] test(e2e): backport #9382 and #9338")])
+        self.assertEqual(line(api).fix_state(("pr", "9382")), {"pr": 9382, "url": f"https://github.com/{REPO}/pull/9382", "state": "backport-open",
+                                                             "backport": 9543, "backport_url": f"https://github.com/{REPO}/pull/9543"})
+
 
 class FixStateTest(unittest.TestCase):
     def test_a_fix_merged_before_the_branch_left_main_is_in_the_run(self):

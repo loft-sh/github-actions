@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Ticket mode, once the spec is found: say whether the ticket still holds and build the one group the pipeline runs.
 A spec that failed in the window takes the normal path from its last failing nightly. A quiet one gets evidence runs
-at main's head. A spec whose text left its file, and the reports, is gone. A merged PR that names it and nightlies
+at main's head, and so do all the specs of a ticket that fits several when none of them failed. A spec whose text left its file, and the reports, is gone. A merged PR that names it and nightlies
 that passed since mean it is fixed."""
 
 import argparse
@@ -18,7 +18,6 @@ from collect_nightly import failure_entry, FAIL_STATES, fetch_reports, fetch_run
 from known_issues import BOT_LOGIN
 from rerun_specs import optional_inputs
 from select_groups import ginkgo_filter, group_label, history_marks, names_spec, open_prs, select, spec_for_agent
-from verify_fix import pr_files
 
 GONE_NIGHTS = 3
 EVIDENCE_RUNS = 2
@@ -31,6 +30,7 @@ OTHER_REPO_RUN = re.compile(r"github\.com/loft-sh/(?:vcluster|vcluster-pro)/acti
 NOT_COVERED = {"verdict": "not-covered", "reason": "the ticket is about another repository's tests; only the loft-enterprise nightly is covered for now"}
 PR_STATUS = re.compile(r"\A\s*<!-- flake-autopilot-status -->\s*>[^\n]*?\*\*Status:\*\*(.*?)<!-- /flake-autopilot-status -->", re.S)
 MAX_STATUS_CHARS = 300
+MAX_QUIET_MATCHES = 8
 NOT_RUNNING = {"pending": "pending, marked not to run (`PIt`, `PDescribe` or `Pending`)", "skipped": "skipped, left out by the nightly's label filter or a `Skip`"}
 
 
@@ -94,22 +94,11 @@ def pr_status(pr):
     return " ".join(m.group(1).split())[:MAX_STATUS_CHARS] if m else ""
 
 
-def changes_the_code(repo, number, spec):
-    """Whether the merged PR changed the spec's file or any file outside .github/: a PR that only names the spec in
-    its text, such as a CI change that quotes it, fixed nothing. An unreadable file list counts as no fix."""
-    try:
-        files = pr_files(repo, number)
-    except (subprocess.CalledProcessError, ValueError) as e:
-        print(f"::warning::the files of merged PR #{number} could not be read, so it does not count as a fix: {e}", file=sys.stderr)
-        return False
-    return any(f == spec["file"] or not f.startswith(".github/") for f in files)
-
-
-def merged_fixes(repo, ticket_id, spec):
-    """Merged PRs that close the ticket or name the whole spec, by the search index, confirmed on their title or body
-    and on their files (see changes_the_code)."""
+def merged_fixes(repo, ticket_id, *specs):
+    """Merged PRs that close the ticket or name one of the specs whole, by the search index, confirmed on their title or
+    body. One search for the ticket and one for each distinct spec text."""
     found = {}
-    for term in (ticket_id, spec.get("leaf") or spec["full_name"]):
+    for term in dict.fromkeys([ticket_id] + [spec.get("leaf") or spec["full_name"] for spec in specs]):
         query = urllib.parse.quote(f'repo:{repo} is:pr is:merged "{term}"', safe="")
         try:
             data = gh_api(f"search/issues?q={query}&per_page=20")
@@ -118,9 +107,7 @@ def merged_fixes(repo, ticket_id, spec):
             continue
         for item in data.get("items") or []:
             text = (item.get("title") or "") + "\n" + (item.get("body") or "")
-            if item["number"] in found or not (closes_ticket(text, ticket_id) or names_spec(text, spec["full_name"])):
-                continue
-            if changes_the_code(repo, item["number"], spec):
+            if closes_ticket(text, ticket_id) or any(names_spec(text, spec["full_name"]) for spec in specs):
                 found[item["number"]] = {"number": item["number"], "url": item.get("html_url"), "title": item.get("title"),
                                          "merged_at": (item.get("pull_request") or {}).get("merged_at") or ""}
     return sorted(found.values(), key=lambda p: p["merged_at"], reverse=True)
@@ -148,6 +135,20 @@ def fixed_verdict(spec, window, pr, how="names it", every=False, passes=MIN_PASS
     return {"verdict": "fixed", "reason": f"merged PR #{pr['number']} {how} and it passed {passed} nightlies since", "pr": dict(pr, passed_since=passed)}
 
 
+def quiet_matches(matches, window):
+    """The specs of a ticket that fits several, when evidence runs can answer for all of them at once: no failure in
+    the window, a pass in the newest nightly that ran each, still in the latest reports, and one feature filter that
+    selects them all. [] otherwise, and the ticket stays ambiguous."""
+    if not 1 < len(matches) <= MAX_QUIET_MATCHES:
+        return []
+    for m in matches:
+        newest = next((s for s in m.get("history") or [] if s not in ("absent", "no-report")), None)
+        if m.get("fails_in_window") or newest != "passed" or absent_lately(m, window):
+            return []
+    labels = {group_label(m.get("labels", []), m["full_name"], m.get("file") or "") for m in matches}
+    return list(matches) if len(labels) == 1 and ginkgo_filter(labels.pop()) else []
+
+
 def verdict_of(result, prs, root, repo, fixes=None):
     """The ticket's verdict before any run: not-found, ambiguous, in-flight, gone, fixed, not-running, quiet or active."""
     nights = len(result["window"])
@@ -160,6 +161,14 @@ def verdict_of(result, prs, root, repo, fixes=None):
             return dict(NOT_COVERED)
         return {"verdict": "not-found", "reason": f"nothing in the ticket names a spec of the last {nights} nightlies"}
     if result["status"] == "many":
+        quiet = quiet_matches(result["matches"], result["window"])
+        if quiet and any(closes_ticket((p.get("title") or "") + "\n" + p["body"], t["id"]) or any(names_spec(p["body"], m["full_name"]) for m in quiet) for p in prs):
+            quiet = []
+        if quiet and (merged_fixes(repo, t["id"], *quiet) if fixes is None else fixes):
+            quiet = []
+        if quiet:
+            return {"verdict": "quiet", "reason": f"{len(quiet)} specs match the ticket and none failed in the last {nights} nightlies, so all of them get evidence runs",
+                    "matches": [m["full_name"] for m in quiet]}
         out = {"verdict": "ambiguous", "reason": f"{result['match_count']} specs match the ticket, it does not say which one",
                "matches": [m["full_name"] for m in result["matches"]]}
         out.update({key: result[key] for key in ("pick_reason", "pick_guess") if result.get(key)})
@@ -209,14 +218,15 @@ def quiet_failure(spec):
     }
 
 
-def quiet_group(spec):
-    """One group for the evidence runs: the spec's own feature filter, two runs with extra passes."""
-    failure = quiet_failure(spec)
+def quiet_group(*specs):
+    """One group for the evidence runs: the specs' feature filter, two runs with extra passes."""
+    failures = [quiet_failure(s) for s in specs]
+    failure = failures[0]
     label = group_label(failure["labels"], failure["full_name"], failure["file"] or "")
     repeat = EVIDENCE_REPEAT if "ginkgo-repeat" in optional_inputs() else 0  # a repository whose e2e workflow cannot repeat gets one pass a run, and the evidence says so
     group = {"label": label, "filter": ginkgo_filter(label), "reruns": EVIDENCE_RUNS, "repeat": repeat,
              "rerun_reason": EVIDENCE_REASON.format(runs=EVIDENCE_RUNS, passes=repeat + 1),
-             "specs": [spec_for_agent(failure)], "covered": []}
+             "specs": [spec_for_agent(f) for f in failures], "covered": []}
     if not group["filter"]:
         group["reruns"], group["repeat"] = 0, 0
         group["rerun_reason"] = "no label filter to run it with: the spec carries only tier or environment labels"
@@ -266,7 +276,7 @@ def build(result, prs, root, repo, workflow, head_sha, fixes=None):
     nightly = None
     if verdict["verdict"] == "quiet":
         nightly = quiet_nightly(repo, workflow, result, head_sha)
-        groups["selected"].append(quiet_group(result["spec"]))
+        groups["selected"].append(quiet_group(*([result["spec"]] if result.get("spec") else result["matches"])))
     elif verdict["verdict"] == "active":
         nightly = active_nightly(repo, workflow, result, result["spec"])
         picked = select(nightly, prs, 1, 8)
