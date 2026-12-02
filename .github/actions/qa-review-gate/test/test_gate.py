@@ -2161,3 +2161,83 @@ def test_a_fork_pr_check_grades_the_commit_its_run_names(monkeypatch):
     monkeypatch.setattr(gate, "gh_api", lambda args, token, payload=None: run)
     event = {"check_run": {"head_sha": HEAD, "details_url": "https://github.com/o/r/actions/runs/77"}}
     assert gate.run_target(gate.run_of_check(event, "o/r", "tok"), "o/r", "tok") == (HEAD, 9)
+
+
+def comment(body, association="MEMBER"):
+    return {"body": body, "author_association": association}
+
+
+def test_last_command_is_the_newest_first_line_a_member_commented():
+    comments = [comment("/test-e2e old"),
+                comment('/test-e2e feature: connector --focus "connector watch"\r\n\nsecond line'),
+                comment("/test-e2e outsider", "CONTRIBUTOR"),
+                comment("we should run /test-e2e snapshots here"),
+                comment("/test-e2e"),
+                comment("/test-e2e-other x"),
+                comment("/test-e2e `code`"),
+                comment("/test-e2e " + "x" * 300)]
+    assert gate.last_command(comments) == '/test-e2e feature: connector --focus "connector watch"'
+    assert gate.last_command([comment("/test-e2e x", "NONE"), comment(None)]) == ""
+
+
+def pending_check(conclusion="action_required", summary="New specs this PR adds:"):
+    return {"check": {"name": "qa-test-run", "head_sha": "abc", "conclusion": conclusion, "summary": summary,
+                      "title": "QA test run: 1 new spec(s) wait"},
+            "request_qa_review": False, "pr_number": 7}
+
+
+def test_add_last_command_extends_a_test_run_check_that_is_not_green(monkeypatch):
+    calls = []
+    def api(args, token, payload=None):
+        calls.append(args[0])
+        return [[comment("/test-e2e first")], [comment("/test-e2e nightly && connector")]]
+    monkeypatch.setattr(gate, "gh_api", api)
+    for conclusion in ("action_required", "failure"):
+        decision = pending_check(conclusion)
+        gate.add_last_command(decision, "o/r", "tok", "qa-test-run")
+        assert "was `/test-e2e nightly && connector`" in decision["check"]["summary"]
+    assert calls == ["repos/o/r/issues/7/comments?per_page=100"] * 2
+    both = {"checks": [{"name": "qa-review", "conclusion": "failure", "summary": "r"},
+                       pending_check()["check"]], "pr_number": 7}
+    gate.add_last_command(both, "o/r", "tok", "qa-test-run")
+    assert both["checks"][0]["summary"] == "r" and "/test-e2e nightly" in both["checks"][1]["summary"]
+
+
+def test_add_last_command_leaves_the_check_alone_when_there_is_nothing_safe_to_add(monkeypatch, capsys):
+    monkeypatch.setattr(gate, "gh_api", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no lookup")))
+    green, no_pr = pending_check("success"), {"check": pending_check()["check"]}
+    gate.add_last_command(green, "o/r", "tok", "qa-test-run")
+    gate.add_last_command(no_pr, "o/r", "tok", "qa-test-run")
+    assert green["check"]["summary"] == no_pr["check"]["summary"] == "New specs this PR adds:"
+    monkeypatch.setattr(gate, "gh_api", lambda *a, **k: [[comment("/test-e2e x")]])
+    full = pending_check(summary="s" * gate.SUMMARY_ROOM)  # the Checks API rejects a longer summary
+    gate.add_last_command(full, "o/r", "tok", "qa-test-run")
+    assert full["check"]["summary"] == "s" * gate.SUMMARY_ROOM
+    monkeypatch.setattr(gate, "gh_api", lambda *a, **k: [[comment("no command here")]])
+    none = pending_check()
+    gate.add_last_command(none, "o/r", "tok", "qa-test-run")
+    assert none["check"]["summary"] == "New specs this PR adds:"
+    def broken(*a, **k):
+        raise gate.GateError("boom")
+    monkeypatch.setattr(gate, "gh_api", broken)
+    unread = pending_check()
+    gate.add_last_command(unread, "o/r", "tok", "qa-test-run")
+    assert unread["check"]["summary"] == "New specs this PR adds:"
+    assert "could not read the PR comments" in capsys.readouterr().out
+
+
+def test_apply_adds_the_last_command_so_the_sweep_and_the_regrade_get_it_too(monkeypatch):
+    # sweep_one and regrade_if_retargeted call apply() and not main().
+    writes = []
+    def api(args, token, payload=None):
+        if "/issues/7/comments" in args[0]:
+            return [[comment("/test-e2e nightly")]]
+        if payload is not None:
+            writes.append(payload)
+            return {"id": 1}
+        return {}  # an unexpected shape for a read: no comment, no error
+    monkeypatch.setattr(gate, "gh_api", api)
+    gate.apply(pending_check(), "o/r", "tok", "", "https://run")
+    assert "was `/test-e2e nightly`" in json.dumps(writes)
+    text = SRC.read_text()
+    assert text.count("add_last_command(") == 2  # the definition and the one call in apply()

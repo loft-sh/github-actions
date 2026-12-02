@@ -1021,6 +1021,48 @@ def team_member(login, teams, org_token):
     return False
 
 
+# Who may run `/test-e2e`: the list of comment-triggered-check.
+COMMAND_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
+# The Checks API takes 65535 characters; `apply` adds a line about the commit after this.
+SUMMARY_ROOM = 60000
+
+
+def last_command(comments, command="/test-e2e", limit=300):
+    """The newest `/test-e2e <arguments>` a repository member commented, or "". Read as the
+    command reads it: the first line of the comment only. A line with a backtick or longer
+    than `limit` is left out, because the summary shows the command in a code span."""
+    for comment in reversed(comments):
+        line = (comment.get("body") or "").split("\n")[0].strip()
+        if (comment.get("author_association") in COMMAND_ASSOCIATIONS
+                and line.startswith((command + " ", command + "\t"))
+                and "`" not in line and len(line) <= limit):
+            return line
+    return ""
+
+
+def add_last_command(decision, repo, token, test_check):
+    """Add the PR's last `/test-e2e` command to a `qa-test-run` check that is not green: a new
+    commit resets the check, and the author would otherwise build the same command again.
+    A person selected that command, so the gate repeats it and builds none of its own.
+    Best effort: when the comments cannot be read the check stays as it is."""
+    check = next((c for c in decision.get("checks") or [decision.get("check") or {}]
+                  if c.get("name") == test_check and c.get("conclusion") in ("action_required", "failure")), None)
+    if not check or not decision.get("pr_number"):
+        return
+    try:
+        pages = gh_api([f"repos/{repo}/issues/{decision['pr_number']}/comments?per_page=100", "--paginate", "--slurp"], token)
+    except GateError as error:
+        print(f"::notice::qa-review-gate: could not read the PR comments for the last /test-e2e command: {error}")
+        return
+    # --slurp gives a list of pages; another shape has no comment to read.
+    command = last_command([c for page in (pages if isinstance(pages, list) else [])
+                            if isinstance(page, list) for c in page if isinstance(c, dict)])
+    note = (f"\n\nThe last `/test-e2e` command on this PR was `{command}`. Check that it selects the specs "
+            "above, then comment it again to run them on this commit.")
+    if command and len(check.get("summary", "")) + len(note) <= SUMMARY_ROOM:
+        check["summary"] = check.get("summary", "") + note
+
+
 def gh_api(args, token, payload=None):
     command = ["gh", "api", *args]
     env = {**os.environ, "GH_TOKEN": token}
@@ -1187,6 +1229,8 @@ def apply(decision, repo, token, qa_team, run_url, panel_login="loft-bot"):
     """Create the check-run(s), hand the PR to its author or request the QA team when asked.
     Returns the head the checks landed on, or None when the comment binds to no verdict."""
     checks = decision.get("checks") or [decision["check"]]
+    # Here, so each path that writes a check gets it: the sweep and the retarget regrade too.
+    add_last_command(decision, repo, token, os.environ.get("INPUT_TEST_CHECK_NAME", "qa-test-run"))
     head = checks[0]["head_sha"]
     if head is None:
         head, why = comment_head(decision, repo, token, panel_login)
