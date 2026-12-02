@@ -14,7 +14,9 @@ func TestParseError(t *testing.T) {
 		{filter: ""},
 		{filter: "snapshots"},
 		{filter: "managementv1: containsAny audit"},
+		{filter: "(managementv1: containsAny audit)"},
 		{filter: "feature: containsAny {connector, os-image} || core"},
+		{filter: "(feature: containsAny {connector, os-image} || core)"},
 		{filter: `"managementv1: audit"`, reason: `Invalid set operation 'audit"'`},
 		{filter: "managementv1: audit", reason: "Invalid set operation 'audit'"},
 		{filter: "core && ", reason: "Unexpected EOF"},
@@ -40,6 +42,7 @@ func TestRun(t *testing.T) {
 		wantStdout string
 	}{
 		{args: []string{"managementv1: containsAny audit"}, want: 0},
+		{args: []string{"(managementv1: containsAny audit)"}, want: 0},
 		{args: []string{"managementv1: audit"}, want: 1, wantStdout: "Invalid set operation 'audit'.\n"},
 		{args: nil, want: 2},
 		{args: []string{"a", "b"}, want: 2},
