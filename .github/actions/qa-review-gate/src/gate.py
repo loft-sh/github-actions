@@ -398,9 +398,18 @@ def missing_checks(repo, head, names, token):
     return missing
 
 
+def missing_statuses(repo, head, names, token):
+    """The names in `names` with no commit status on `head`: a head the gate graded before
+    it wrote statuses, or through a caller that writes none."""
+    statuses = gh_api([f"repos/{repo}/commits/{head}/status?per_page=100"], token).get("statuses") or []
+    return [name for name in names if name not in {status.get("context") for status in statuses}]
+
+
 def sweep(repo, token, check_name, test_check, caller_workflow):
     """Before the ruleset goes live: start one run of the caller workflow per open PR whose
-    current head lacks either check. Each run grades its PR under that head's own queue
+    current head lacks either check, or the commit status of one (`mirror_status`: a required
+    check that GitHub hides stays on "Expected" until the status is there). Each run grades
+    its PR under that head's own queue
     (`sweep_one`), so it cannot cross a panel verdict or an e2e result on the way; this job
     only lists and dispatches. `caller_workflow` is `github.workflow_ref`."""
     path, _, ref = caller_workflow.partition("@")
@@ -411,12 +420,13 @@ def sweep(repo, token, check_name, test_check, caller_workflow):
         number = pr.get("number")
         pr = gh_api([f"repos/{repo}/pulls/{number}"], token) or pr
         head = (pr.get("head") or {}).get("sha", "")
-        if not missing_checks(repo, head, (check_name, test_check), token):
+        names = (check_name, test_check)
+        if not missing_checks(repo, head, names, token) and not missing_statuses(repo, head, names, token):
             continue
         gh_api([f"repos/{repo}/actions/workflows/{workflow}/dispatches", "-X", "POST"], token,
                {"ref": ref, "inputs": {"pr-number": str(number)}})
         dispatched.append(number)
-        print(f"qa-review-gate: #{number} {head[:7]} lacks a check; started a run for it")
+        print(f"qa-review-gate: #{number} {head[:7]} lacks a check or its status; started a run for it")
     print(f"qa-review-gate: sweep started {len(dispatched)} run(s): {', '.join(f'#{n}' for n in dispatched) or 'none'}")
     return len(dispatched)
 
@@ -435,6 +445,14 @@ def sweep_one(repo, token, number, queued_sha, bots, qa_paths, check_name, test_
               f"{queued_sha[:7] or 'no head'}; the head's own event grades it")
         return False
     missing = missing_checks(repo, head, (check_name, test_check), token)
+    # A check the head carries from before the gate wrote statuses: repeat it, change nothing.
+    # Before every return below, so a head that lacks the other check, or that this sweep
+    # leaves to a person, gets the status too. `apply` writes the status of what it creates.
+    repaired = [name for name in missing_statuses(repo, head, (check_name, test_check), token) if name not in missing]
+    for name in repaired:
+        mirror_status(repo, head, name, token, run_url)
+    if repaired:
+        print(f"qa-review-gate: #{number} {head[:7]} wrote the status of {', '.join(repaired)}")
     if not missing:
         print(f"qa-review-gate: #{number} {head[:7]} has both checks")
         return False

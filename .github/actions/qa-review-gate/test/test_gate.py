@@ -2171,9 +2171,10 @@ def reply_state(state):
 @pytest.fixture(autouse=True)
 def no_mirror_status(monkeypatch, request):
     """The commit status repeats the check-run. The check-run tests count their own API calls,
-    so only the tests with `mirror_status` in the name run it."""
-    if "mirror_status" not in request.node.name:
+    so only the tests with `status` in the name run the status code."""
+    if "status" not in request.node.name:
         monkeypatch.setattr(gate, "mirror_status", lambda *args, **kwargs: None)
+        monkeypatch.setattr(gate, "missing_statuses", lambda *args, **kwargs: [])
 
 
 def comment(command, user_type="Bot"):
@@ -2306,4 +2307,60 @@ def test_apply_calls_mirror_status_last_for_each_check_it_handles(monkeypatch):
                            pending_check()["check"]], "request_qa_review": False, "pr_number": 7}
     gate.apply(decision, "o/r", "tok", "", "https://run")
     assert calls == ["check-run qa-review", "check-run qa-test-run", "status qa-review success", "status qa-test-run failure"]
+
+
+def test_sweep_repairs_a_head_that_has_the_checks_but_no_status(monkeypatch, capsys):
+    head, writes, statuses = "9" * 40, [], []
+    def api(args, token, payload=None):
+        if payload is not None and "/statuses/" in args[0]:
+            statuses.append({"context": payload["context"], "state": payload["state"]})
+            return {}
+        if payload is not None:
+            writes.append(args[0])
+            return {}
+        if args[0] == "repos/o/r/pulls?state=open&per_page=100":
+            return [[{"number": 9}]]
+        if args[0] == "repos/o/r/pulls/9":
+            return {"number": 9, "head": {"sha": head}, "base": {"ref": "main"}, "user": {"login": "dev"}}
+        if args[0].startswith(f"repos/o/r/commits/{head}/status"):
+            return {"statuses": list(statuses)}
+        if "check-runs?check_name=" in args[0]:
+            return {"check_runs": [{"app": {"slug": "github-actions"}, "id": 3, "status": "completed", "conclusion": "success",
+                                    "html_url": "https://github.com/o/r/runs/3", "output": {"title": "QA review: passed"}}]}
+        raise AssertionError(args)
+    monkeypatch.setattr(gate, "gh_api", api)
+    assert gate.sweep("o/r", "tok", "qa-review", "qa-test-run", "o/r/.github/workflows/gate.yaml@refs/heads/main") == 1
+    assert writes == ["repos/o/r/actions/workflows/gate.yaml/dispatches"]
+    assert not gate.sweep_one("o/r", "tok", 9, head, BOTS, QA_PATHS, "qa-review", "qa-test-run", "", "https://run", "loft-bot")
+    assert statuses == [{"context": "qa-review", "state": "success"}, {"context": "qa-test-run", "state": "success"}]
+    assert "wrote the status of qa-review, qa-test-run" in capsys.readouterr().out
+    assert gate.sweep("o/r", "tok", "qa-review", "qa-test-run", "o/r/.github/workflows/gate.yaml@refs/heads/main") == 0  # repaired: no second run
+
+
+def test_sweep_writes_the_status_of_a_check_the_head_has_when_the_other_check_is_missing(monkeypatch):
+    # One run: the status of the qa-review the head carries, then the missing qa-test-run with its own.
+    pr = {"number": 5, "user": {"login": "roehrijn"}, "head": {"sha": "5" * 40, "ref": "a"}, "base": {"sha": BASE}}
+    runs = {"qa-review": [{"id": 9, "status": "completed", "conclusion": "success", "app": {"slug": "github-actions"},
+                           "html_url": "https://github.com/o/r/runs/9", "output": {"title": "QA review: passed"}}]}
+    order = []
+    def api(args, token, payload=None):
+        if payload is not None and "/statuses/" in args[0]:
+            order.append("status " + payload["context"])
+            return {}
+        if payload is not None:
+            runs.setdefault(payload["name"], []).append({"id": 10, "status": "completed", "app": {"slug": "github-actions"}, **payload})
+            order.append("check-run " + payload["name"])
+            return {"id": 10}
+        if args[0] == "repos/o/r/pulls/5":
+            return pr
+        if "/status?" in args[0]:
+            return {"statuses": []}
+        if "check-runs?" in args[0]:
+            return {"check_runs": next((found for name, found in runs.items() if f"check_name={name}" in args[0]), [])}
+        if "/compare/" in args[0]:
+            return {"files": [{"filename": "docs/a.md"}]}
+        return {}
+    monkeypatch.setattr(gate, "gh_api", api)
+    assert gate.sweep_one("o/r", "tok", 5, "5" * 40, BOTS, QA_PATHS, "qa-review", "qa-test-run", "", "https://run", "loft-bot")
+    assert order == ["status qa-review", "check-run qa-test-run", "status qa-test-run"]
 
