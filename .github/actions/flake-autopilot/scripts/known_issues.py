@@ -13,7 +13,7 @@ import time
 import urllib.parse
 
 from collect_nightly import RUNNER_PATH_MARKER, gh_api, redact
-from select_groups import TRUNCATED, names_spec, own_spec_text
+from select_groups import BOT_LOGIN, TRUNCATED, names_spec, own_spec_text
 from ticket_spec import LINEAR_API, auth_header, linear_token, linear_query  # noqa: F401 - one Linear client for both modes
 
 ISSUES_QUERY = """query($term: String!, $first: Int!) {
@@ -26,7 +26,6 @@ ISSUES_QUERY = """query($term: String!, $first: Int!) {
     }
   }
 }"""
-BOT_LOGIN = "vcluster-qa-bot"
 REQUESTER_START = "<!-- flake-autopilot-requester "
 REQUESTER = re.compile(r"<!-- flake-autopilot-requester ([\w-]{1,64}) -->")
 ASKED_LINE = re.compile(r"Opened by the flake fixer bot for \[([A-Z][A-Z0-9]*-\d+)\]\(")

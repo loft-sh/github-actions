@@ -12,12 +12,11 @@ import tempfile
 
 from collect_nightly import redact, redact_values, write_output
 from known_issues import BOT_LOGIN, stamp_specs, stamped, with_requester
-from select_groups import names_spec, own_spec_text
+from select_groups import BOT_BRANCH_PREFIX, names_spec, own_spec_text
 
 CLASSIFICATIONS = {"flaky", "bug", "unclear", "infra"}
 ACTIONS = {"pr", "ticket", "none"}
 TICKET_URL = re.compile(r"^https://linear\.app/loft/issue/[A-Z]+-\d+(?:/[A-Za-z0-9-]*)?$")
-BOT_BRANCH_PREFIX = "flake-fixer/"
 
 
 def pr_url_pattern(repo):
