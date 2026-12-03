@@ -519,7 +519,7 @@ jobs:
           log-output: "false"
           prompt: ${{ steps.input.outputs.prompt }}
           input-file: ${{ steps.input.outputs.input-file }}
-          input-file-mode: both
+          input-file-mode: mount
           output-schema: ${{ steps.input.outputs.schema }}
 
       - name: Stop the identity token refresh loop and show its log

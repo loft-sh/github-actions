@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.parse
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
@@ -12,7 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 import ticket_group  # noqa: E402
 import verify_fix  # noqa: E402
 from collect_nightly import FAIL_STATES  # noqa: E402
-from ticket_group import EVIDENCE_REPEAT, EVIDENCE_RUNS, GONE_NIGHTS, absent_lately, build, closes_ticket, gone_reason, leaf_literals, merged_fixes, quiet_group, verdict_of, write_outputs, write_summary  # noqa: E402
+from ticket_group import EVIDENCE_REPEAT, EVIDENCE_RUNS, GONE_NIGHTS, MAX_QUIET_MATCHES, absent_lately, build, closes_ticket, gone_reason, leaf_literals, merged_fixes, quiet_group, verdict_of, write_outputs, write_summary  # noqa: E402
 from test_select_groups import outputs_of  # noqa: E402
 
 SCRIPT = os.path.join(os.path.dirname(__file__), "..", "scripts", "ticket_group.py")
@@ -116,19 +117,21 @@ class HelpersTest(unittest.TestCase):
                  {"number": 9, "html_url": "https://x/pull/9", "title": "fix: alpha again", "body": "Spec `Alpha does the thing`", "pull_request": {"merged_at": "2026-11-14T00:00:00Z"}},
                  {"number": 10, "html_url": "https://x/pull/10", "title": "ci: the ticket mode", "body": "Part of ENGQA-1. Replayed on ENGQA-1 and ENGQA-12: ENGQA-1 is quiet", "pull_request": {"merged_at": "2026-11-16T00:00:00Z"}},
                  {"number": 11, "html_url": "https://x/pull/11", "title": "fix: other", "body": "Fixes ENGQA-12", "pull_request": {"merged_at": "2026-11-17T00:00:00Z"}}]
-        files = {7: [{"filename": "e2e/test_a.go"}], 9: [{"filename": "pkg/alpha/alpha.go"}]}
-
-        def api(path):
-            if path.startswith("search/issues"):
-                return {"items": items}
-            return files[int(path.split("/pulls/")[1].split("/")[0])]
-        with mock.patch("ticket_group.gh_api", side_effect=api) as search, mock.patch("verify_fix.gh_api", side_effect=api) as pulls:
+        with mock.patch("ticket_group.gh_api", return_value={"items": items}) as api, mock.patch("ticket_group.changes_the_code", return_value=True):
             fixes = merged_fixes("o/r", "ENGQA-1", spec([]))
         self.assertEqual([p["number"] for p in fixes], [9, 7], "newest first; a mention, a longer id or a longer spec name is no fix")
-        self.assertIn("%22ENGQA-1%22", search.call_args_list[0][0][0])
-        self.assertIn("%22does%20the%20thing%22", search.call_args_list[1][0][0])
-        self.assertEqual([c[0][0] for c in pulls.call_args_list], ["repos/o/r/pulls/7/files?per_page=100&page=1", "repos/o/r/pulls/9/files?per_page=100&page=1"],
-                         "only a PR whose text names the spec or closes the ticket has its files read, once")
+        self.assertIn("%22ENGQA-1%22", api.call_args_list[0][0][0])
+        self.assertIn("%22does%20the%20thing%22", api.call_args_list[1][0][0])
+
+    def test_merged_fixes_for_several_specs_finds_a_fix_for_any_of_them(self):
+        two = [dict(spec([]), full_name=NAME), dict(spec([]), full_name="Alpha does more", leaf="does more"), dict(spec([]), full_name="Alpha does the thing twice")]
+        items = [{"number": 9, "html_url": "https://x/pull/9", "title": "fix: alpha", "body": "Fixes `Alpha does more`", "pull_request": {"merged_at": "2026-11-14T00:00:00Z"}},
+                 {"number": 10, "html_url": "https://x/pull/10", "title": "fix: beta", "body": "Fixes `Alpha does yet more`", "pull_request": {"merged_at": "2026-11-15T00:00:00Z"}}]
+        with mock.patch("ticket_group.gh_api", return_value={"items": items}) as api, mock.patch("ticket_group.changes_the_code", return_value=True):
+            fixes = merged_fixes("o/r", "ENGQA-1", *two)
+        self.assertEqual([p["number"] for p in fixes], [9], "a PR that names any one of the specs whole is a fix, another name is not")
+        terms = [urllib.parse.unquote(c[0][0]).split('"')[1] for c in api.call_args_list]
+        self.assertEqual(terms, ["ENGQA-1", "does the thing", "does more"], "one search for the ticket and one per distinct spec text")
 
     def test_a_merged_pr_that_only_names_the_spec_in_its_text_is_no_fix(self):
         items = [{"number": 9753, "html_url": "https://x/pull/9753", "title": "ci(flake-autopilot): clearer ticket comments", "body": "Before (ENGQA-1, as posted):\n> - **Test:** `Alpha does the thing`",
@@ -151,6 +154,7 @@ class HelpersTest(unittest.TestCase):
             raise subprocess.CalledProcessError(1, "gh")
         with mock.patch("ticket_group.gh_api", side_effect=failing), mock.patch("verify_fix.gh_api", side_effect=failing), mock.patch("sys.stderr"):
             self.assertEqual(merged_fixes("o/r", "ENGQA-1", spec([])), [], "an unreadable file list is no evidence of a fix")
+
 
     def test_closes_ticket(self):
         for text in ("Fixes ENGQA-1", "closes [ENGQA-1](https://linear.app/loft/issue/ENGQA-1)", "Resolved ENGQA-1.", "fix ENGQA-1 in the helper"):
@@ -291,6 +295,44 @@ class VerdictTest(unittest.TestCase):
 
 
 class GroupTest(unittest.TestCase):
+    def test_a_ticket_that_fits_several_quiet_specs_runs_them_all(self):
+        names = [NAME, "Alpha does more", "Alpha does a third", "Alpha does a fourth"]
+        quiet = [dict(spec(["passed"] * 5), full_name=n) for n in names]
+        v = verdict_of(dict(result("many", matches=quiet), pick_reason="The same cleanup covers all 4."), [], ".", "o/r", fixes=[])
+        self.assertEqual((v["verdict"], v["matches"]), ("quiet", names))
+        self.assertEqual(v["reason"], "4 specs match the ticket and none failed in the last 5 nightlies, so all of them get evidence runs")
+        with mock.patch("ticket_group.run_jobs", return_value=[]):
+            verdict, nightly, groups = build(result("many", matches=quiet), [], ".", "o/r", "nightly.yaml", "sha", fixes=[])
+        (g,) = groups["selected"]
+        self.assertEqual((verdict["verdict"], [s["full_name"] for s in g["specs"]], g["filter"], g["reruns"], nightly["latest_run"]["head_sha"]),
+                         ("quiet", names, "feature: containsAny alpha", EVIDENCE_RUNS, "sha"))
+        failed = dict(quiet[0], history=["passed", "failed", "passed", "passed", "passed"], fails_in_window=1)
+        for why, matches in (("one failed in the window", [failed] + quiet[1:]), ("the nightly skips one", [dict(quiet[0], history=["skipped"] * 5)] + quiet[1:]),
+                             ("one never ran", [dict(quiet[0], history=["absent"] * 5)] + quiet[1:]), ("another feature", [dict(quiet[0], labels=["feature: beta"])] + quiet[1:]),
+                             ("too many to run", [dict(quiet[0], full_name=f"Alpha {i}") for i in range(MAX_QUIET_MATCHES + 1)]),
+                             ("no feature filter", [dict(q, labels=["pr", "core"]) for q in quiet])):
+            self.assertEqual(verdict_of(result("many", matches=matches), [], ".", "o/r", fixes=[])["verdict"], "ambiguous", why)
+        gone = dict(quiet[0], history=["absent", "absent", "absent", "passed", "passed"])
+        self.assertEqual(verdict_of(result("many", matches=[gone] + quiet[1:]), [], ".", "o/r", fixes=[])["verdict"], "ambiguous", "one left the latest reports")
+        merged = {"number": 9, "url": "https://x/pull/9", "title": "fix", "merged_at": "2026-11-01T00:00:00Z"}
+        opened = [{"number": 6, "url": "https://x/pull/6", "title": "fix: alpha", "body": "Fixes ENGQA-1"}]
+        naming = [{"number": 7, "url": "https://x/pull/7", "title": "fix", "body": "Spec `Alpha does a third`"}]
+        for why, prs, fixed in (("an open PR closes the ticket", opened, []), ("an open PR names one of them", naming, []), ("a merged fix", [], [merged])):
+            self.assertEqual(verdict_of(result("many", matches=quiet), prs, ".", "o/r", fixes=fixed)["verdict"], "ambiguous",
+                             f"{why}: green runs would cancel a ticket that is being or was fixed, the one-test path answers that")
+        with mock.patch("ticket_group.merged_fixes", return_value=[]) as looked:
+            self.assertEqual(verdict_of(result("many", matches=quiet), [], ".", "o/r")["verdict"], "quiet")
+        looked.assert_called_once_with("o/r", "ENGQA-1", *quiet)
+        later = [dict(q, leaf=n.split(" ", 1)[1]) for q, n in zip(quiet, names)]
+        merged_later = {"number": 9, "html_url": "https://x/pull/9", "title": "fix: alpha", "body": "Fixes `Alpha does more`", "pull_request": {"merged_at": "2026-11-01T00:00:00Z"}}
+        with mock.patch("ticket_group.gh_api", return_value={"items": [merged_later]}) as api, mock.patch("ticket_group.changes_the_code", return_value=True):
+            self.assertEqual(verdict_of(result("many", matches=later), [], ".", "o/r")["verdict"], "ambiguous",
+                             "a merged fix for the second test keeps the ticket open too; a Spec: line for it answers `fixed`")
+        self.assertIn("does%20more", api.call_args_list[2][0][0], "the second test's text is searched too")
+        self.assertEqual(ticket_group.quiet_matches(quiet[:1], window()), [], "one test takes the one-test path")
+        most = [dict(quiet[0], full_name=f"Alpha {i}") for i in range(MAX_QUIET_MATCHES)]
+        self.assertEqual(verdict_of(result("many", matches=most), [], ".", "o/r", fixes=[])["verdict"], "quiet", f"{MAX_QUIET_MATCHES} specs still run")
+
     def test_quiet_group_runs_the_feature_filter_with_extra_passes(self):
         g = quiet_group(spec(["passed"] * 5))
         self.assertEqual((g["label"], g["filter"], g["reruns"], g["repeat"]), ("feature: alpha", "feature: containsAny alpha", EVIDENCE_RUNS, EVIDENCE_REPEAT))

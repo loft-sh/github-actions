@@ -32,6 +32,21 @@ class FinalVerdictTest(unittest.TestCase):
         self.assertEqual(v["reason"], "no failure in the last 30 nightlies, 30 passes; all 2 evidence runs at `abcdef123456` passed, 3 passes each")
         self.assertEqual((v["evidence"]["passed"], v["evidence"]["failed"], v["evidence"]["passes_per_run"], v["ticket"]["id"], v["spec"]["full_name"]), (2, 0, 3, "ENGQA-1", NAME))
 
+    def test_a_ticket_that_fits_several_specs_closes_only_when_every_one_passed_every_run(self):
+        names = [NAME, "Alpha does more"]
+        g = dict(groups(matches=names), spec=None)
+        g["selected"][0]["specs"] = [{"full_name": n} for n in names]
+        def runs(second):
+            return {"head_sha": "abcdef1234567890", "hint": "intermittent", "reason": "", "summary": {NAME: ["passed", "passed"], "Alpha does more": ["passed", second]},
+                    "runs": [{"n": 1, "specs": {NAME: "passed", "Alpha does more": "passed"}}, {"n": 2, "specs": {NAME: "passed", "Alpha does more": second}}]}
+        v = final_verdict(g, runs("passed"))
+        self.assertEqual(v["verdict"], "outdated")
+        self.assertIn("all 4 evidence runs at `abcdef123456` passed", v["reason"], "2 runs of 2 specs")
+        v = final_verdict(g, runs("failed"))
+        self.assertEqual(v["verdict"], "active")
+        self.assertIn("failed in 1 of 4 evidence runs", v["reason"])
+        self.assertEqual(final_verdict(g, runs("not-run"))["verdict"], "quiet", "a spec with no result keeps the ticket open")
+
     def test_quiet_with_a_red_evidence_run_is_active(self):
         v = final_verdict(groups(), reruns(["passed", "failed"], "mixed"))
         self.assertEqual((v["verdict"], v["meaning"]), ("active", "the test still fails"))

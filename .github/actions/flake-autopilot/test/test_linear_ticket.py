@@ -55,6 +55,28 @@ class AnswerTest(unittest.TestCase):
         body = answer(verdict("outdated", evidence=GREEN, attempted_fix=fix), WHO, RUN, "o/r")[0]
         self.assertIn("2 passes each\n- **Earlier fix:** [PR #3](https://x/pull/3), merged 2026-11-10\n- **Ticket:** moved to Canceled" + NEXT, body)
 
+    def test_a_ticket_that_fits_several_quiet_tests_names_every_test_it_ran(self):
+        names = [NAME, "Alpha does more"]
+        green = dict(GREEN, runs=[{"n": 1, "specs": {NAME: "passed", "Alpha does more": "passed"}}, {"n": 2, "specs": {NAME: "passed", "Alpha does more": "passed"}}], passed=4)
+        body, state = answer(verdict("outdated", spec=None, matches=names, evidence=green), WHO, RUN, "o/r")
+        self.assertEqual(state, "Canceled")
+        self.assertEqual(body, TITLE + "**The tests pass again.**\n\n- **Tests:** the ticket fits 2 tests and none failed in the nightlies, so I ran all of them\n"
+                               "- **Fresh runs:** 2 of 2 green on main at `91feed73`, 2 passes each\n- **Ticket:** moved to Canceled\n\n"
+                               f"**Tests run**\n`{NAME}`, `Alpha does more`" + NEXT + f"If it comes back, reopen this ticket and {BY_HAND}." + FOOT)
+        red = dict(GREEN, runs=[{"n": 1, "specs": {NAME: "passed", "Alpha does more": "failed"}}, {"n": 2, "specs": {NAME: "passed", "Alpha does more": "passed"}}], failed=1, passed=3)
+        body, state = answer(verdict("active", spec=None, matches=names, evidence=red), WHO, RUN, "o/r")
+        self.assertEqual(state, None)
+        self.assertIn("**The test still fails. Needs a person, see the run.**\n\n- **Tests:** the ticket fits 2 tests and none failed in the nightlies, so I ran all of them\n"
+                      "- **Fresh runs:** 1 of 2 red on main at `91feed73`\n- **Failed:** `Alpha does more`\n\n", body, "the test that failed is named, and only that one")
+        both = dict(red, runs=[{"n": 1, "specs": {NAME: "failed", "Alpha does more": "timedout"}}, {"n": 2, "specs": {NAME: "passed", "Alpha does more": "passed"}}], failed=2, passed=2)
+        self.assertIn("- **Fresh runs:** 1 of 2 red on main at `91feed73`\n- **Failed:** `Alpha does more`, `Alpha does the thing`", answer(verdict("active", spec=None, matches=names, evidence=both), WHO, RUN, "o/r")[0],
+                      "two tests failing in one run is one red run, not two")
+        one = answer(verdict("outdated", evidence=GREEN, matches=[NAME, "Alpha does more"]), WHO, RUN, "o/r")[0]
+        self.assertIn("**The test passes again.**\n\n" + TEST, one, "a picked test reads as one test, whatever matched")
+        blocks = answer(verdict("outdated", spec=None, matches=names, evidence=green), WHO, RUN, "o/r")[0].rstrip("\n").split("\n\n")
+        for block in blocks[2:-1]:
+            self.assertRegex(block, r"^(?:- [^\n]+(?:\n- [^\n]+)*|\*\*[^\n*]+\*\*\n[^\n]+)$")
+
     def test_the_parts_of_a_comment_are_set_apart_by_blank_lines_and_a_rule(self):
         res = {"action_taken": "none", "classification": "bug", "escalated": True, "ticket_url": THIS_TICKET, "root_cause": "The syncer drops the label.", "unsure": "A cluster with the old agent would confirm it."}
         for body in (answer(verdict("outdated", evidence=GREEN), WHO, RUN, "o/r")[0], said(res)[0], answer(verdict("not-covered", spec=None), WHO, RUN, "o/r")[0]):
@@ -139,7 +161,7 @@ class AnswerTest(unittest.TestCase):
             "in-flight": (dict(pr={"number": 5, "url": "https://x/pull/5", "title": "fix: alpha"}),
                           "**A fix is already open for this test.**\n\n" + TEST + "- **Nightlies:** no failure in the last 30\n- **PR:** [PR #5](https://x/pull/5) fix: alpha" + NEXT +
                           "The ticket stays open while that PR is open. After it is merged, " + BY_HAND + " and I check once more." + FOOT),
-            "active": (dict(spec=spec(["failed", "passed", "failed"] + ["passed"] * 27, last_failed=NIGHT), evidence={"head_sha": "abcdef1234", "runs": [{}, {}], "failed": 1, "passed": 1, "hint": "intermittent"}),
+            "active": (dict(spec=spec(["failed", "passed", "failed"] + ["passed"] * 27, last_failed=NIGHT), evidence={"head_sha": "abcdef1234", "runs": [{"specs": {NAME: "failed"}}, {"specs": {NAME: "passed"}}], "failed": 1, "passed": 1, "hint": "intermittent"}),
                        "**The test still fails. Needs a person, see the run.**\n\n" + TEST + failed_twice + "- **Reruns:** at `abcdef12`: intermittent" + FOOT),
             "quiet": (dict(reason="no failure in the last 30 nightlies, 30 passes; the evidence is incomplete, 1 of 2 runs passed and the rest gave no result"),
                       "**The reruns did not finish, so I could not tell whether the test still fails. See the run.**\n\n" + TEST),
@@ -170,7 +192,7 @@ class AnswerTest(unittest.TestCase):
         self.assertNotIn("PR status", answer(verdict("in-flight", pr={"number": 5, "url": "https://x/pull/5", "title": "fix: alpha"}), WHO, RUN, "o/r")[0])
 
     def test_a_quiet_spec_that_failed_its_evidence_runs_says_so_instead_of_counting_nightlies(self):
-        body = answer(verdict("active", evidence={"head_sha": "abcdef1234", "runs": [{}, {}], "failed": 1, "passed": 1, "hint": "mixed"}), WHO, RUN, "o/r")[0]
+        body = answer(verdict("active", evidence={"head_sha": "abcdef1234", "runs": [{"specs": {NAME: "passed"}}, {"specs": {NAME: "timedout"}}], "failed": 1, "passed": 1, "hint": "mixed"}), WHO, RUN, "o/r")[0]
         self.assertIn("**The test still fails. Needs a person, see the run.**\n\n" + TEST + "- **Nightlies:** no failure in the last 30\n- **Fresh runs:** 1 of 2 red on main at `abcdef12`" + FOOT, body)
 
     def test_an_earlier_fix_that_did_not_hold_is_named(self):

@@ -16,7 +16,7 @@ import sys
 
 from agent_result import BOT_BRANCH_PREFIX, TICKET_URL, pr_url_pattern
 from known_issues import requester_in
-from collect_nightly import gh_api, write_output
+from collect_nightly import FAIL_STATES, gh_api, write_output
 from slack_thread import ISSUE_ID, REJECTED, doubt, fixed_by, fixed_ref, load_answers, ticket_of, whole_sentences
 from ticket_group import MIN_PASSES_ON_A_GUESS, MIN_PASSES_SINCE_FIX, NOT_RUNNING, fixed_verdict
 from ticket_spec import linear_query, linear_token
@@ -296,14 +296,25 @@ def last_asked(token, ticket_id):
     return ""
 
 
+def ran_all(v, spec):
+    """True when the run checked all the tests a ticket fits, not one."""
+    return not spec.get("full_name") and len(v.get("matches") or []) > 1 and v["verdict"] in ("outdated", "active", "quiet")
+
+
+def red_runs(ev):
+    """The evidence runs in which a test failed: a run counts once, however many of its tests failed."""
+    return sum(1 for r in ev.get("runs") or [] if any(st in FAIL_STATES for st in (r.get("specs") or {}).values()))
+
+
 def outcome(v, spec, tag, unread=False, again=""):
     """(headline, labeled lines, titled paragraphs, what to do next) for a verdict the fixer did not answer."""
     verdict, ev, fix = v["verdict"], v.get("evidence") or {}, v.get("attempted_fix")
     sha = f"`{(ev.get('head_sha') or '')[:8]}`"
     earlier = f"{link('PR #' + str(fix['number']), fix.get('url'))}, merged {day(fix.get('merged_at'))}" if fix else ""
     if verdict == "outdated":
-        facts = [fact("Fresh runs", f"{ev.get('passed')} of {ev.get('passed')} green on main at {sha}, {ev.get('passes_per_run')} passes each")]
-        return "The test passes again.", facts + ([fact("Earlier fix", earlier)] if fix else []), [], COMES_BACK.format(again=again)
+        runs = len(ev.get("runs") or [])
+        facts = [fact("Fresh runs", f"{runs} of {runs} green on main at {sha}, {ev.get('passes_per_run')} passes each")]
+        return "The tests pass again." if ran_all(v, spec) else "The test passes again.", facts + ([fact("Earlier fix", earlier)] if fix else []), [], COMES_BACK.format(again=again)
     if verdict == "gone":
         seen = spec.get("last_ran") or {}
         facts = [fact("Why", v["reason"])] + ([fact("Last seen", link("nightly of " + day(seen.get("created_at")), seen.get("url")))] if seen else [])
@@ -320,9 +331,12 @@ def outcome(v, spec, tag, unread=False, again=""):
         return "A fix is already open for this test.", facts + ([fact("PR status", pr["status"])] if pr.get("status") else []), [], PR_OPEN.format(again=again)
     if verdict == "active":
         if not spec.get("fails_in_window"):
-            facts = [fact("Fresh runs", f"{ev.get('failed')} of {len(ev.get('runs') or [])} red on main at {sha}")]
+            facts = [fact("Fresh runs", f"{red_runs(ev)} of {len(ev.get('runs') or [])} red on main at {sha}")]
         else:
             facts = [fact("Reruns", f"at {sha}: {ev['hint']}")] if ev.get("hint") not in (None, "not-needed", "unavailable") else []
+        if ran_all(v, spec):
+            failed = sorted({name for r in ev.get("runs") or [] for name, st in (r.get("specs") or {}).items() if st in FAIL_STATES})
+            facts += [fact("Failed", ", ".join(f"`{name}`" for name in failed))] if failed else []
         return "The test still fails. Needs a person, see the run.", facts + ([fact("Earlier fix", f"{earlier}, did not hold")] if fix else []), [], ""
     if verdict == "quiet":
         return "The reruns did not finish, so I could not tell whether the test still fails. See the run.", [], [], ""
@@ -382,6 +396,10 @@ def answer(v, who, run_url, repo, answers=None, in_progress=False):
     moved = [fact("Ticket", f"moved back to {state}" if back else f"moved to {state}")] if state else []
     if spec.get("picked"):
         parts = parts + [("Why this test", f"The ticket fits {spec['picked']['from']} tests, I picked this one. {spec['picked']['reason']}")]
+    if ran_all(v, spec):
+        matches = v["matches"]
+        head = [fact("Tests", f"the ticket fits {len(matches)} tests and none failed in the nightlies, so I ran all of them")]
+        parts = [("Tests run", ", ".join(f"`{m}`" for m in matches))] + parts
     if closing:
         parts = parts + [("Next step", closing)]
     listed = head + facts + moved

@@ -2,7 +2,11 @@
 
 Four reusable workflows that run the QA flake fixer for a repository's nightly e2e run: `flake-autopilot.yaml` reads the failed nightly, reruns the failed specs, hands each group to the fixer agent and reports in the nightly's Slack thread; `flake-autopilot-verify.yaml` verifies a draft PR the agent opened and lets the agent revise it; `flake-autopilot-merged.yaml` moves the ticket when a fix PR merges; `flake-autopilot-refresh.yaml` keeps the agent's GitHub credential fresh. The scripts live in the [`flake-autopilot` action](../../.github/actions/flake-autopilot/README.md), which every job uses at the `flake-autopilot/v1` tag: the scripts arrive with the action, and the tag is the one callers pin. A merge that changes any of the four workflows advances that same tag, as a change to the action does.
 
-The caller keeps the triggers and the repository's settings. It is a thin workflow per reusable one, with the file names below: the autopilot starts the verification by file name, and the workload identity federation rule pins the caller's workflow path.
+The caller keeps the triggers and the repository's settings. It is a thin workflow per reusable one, with the file names below: the autopilot starts the verification by file name, and the workload identity federation rules pin the caller's workflow paths.
+
+Three of the four callers sign in to the agents' workspace, and each has its own federation rule, pinned to that caller's file on `main` (`.yaml`, exact name): the nightly, the verification and the credential refresh each pass their own `anthropic-federation-rule-id`. The rules come from `scripts/cma-wif-inventory.json` in loft-sh/ai-agents and are created on every merge there. The caller jobs must not use a GitHub Environment: it changes the token's subject and the rule stops matching.
+
+A hand run is a dispatch of the caller with `run-id`, `issue-id` or `ref`; it runs the deployed agents with the credentials the workflow holds, so nobody needs a key of that workspace.
 
 ## Usage
 
@@ -48,10 +52,10 @@ jobs:
       slack-channel: ${{ vars.FLAKE_AUTOPILOT_SLACK_CHANNEL }}
       slack-qa-group: ${{ vars.FLAKE_AUTOPILOT_SLACK_QA_GROUP }}
       slack-team-groups: ${{ vars.FLAKE_AUTOPILOT_SLACK_TEAM_GROUPS }}
-      anthropic-federation-rule-id: ${{ vars.FLAKE_AUTOPILOT_FEDERATION_RULE_ID }}
-      anthropic-service-account-id: ${{ vars.FLAKE_AUTOPILOT_SERVICE_ACCOUNT_ID }}
-      anthropic-organization-id: ${{ vars.FLAKE_AUTOPILOT_ORGANIZATION_ID }}
-      anthropic-workspace-id: ${{ vars.FLAKE_AUTOPILOT_WORKSPACE_ID }}
+      anthropic-federation-rule-id: fdrl_0123456789abcdef
+      anthropic-service-account-id: svac_0123456789abcdef
+      anthropic-organization-id: 00000000-0000-0000-0000-000000000000
+      anthropic-workspace-id: wrkspc_0123456789abcdef
       vault-id: ${{ vars.FLAKE_AUTOPILOT_VAULT_ID }}
       github-app-id: ${{ vars.FLAKE_AUTOPILOT_GITHUB_APP_ID }}
       github-app-installation-id: ${{ vars.FLAKE_AUTOPILOT_GITHUB_APP_INSTALLATION_ID }}

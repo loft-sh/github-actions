@@ -16,11 +16,19 @@ def is_ancestor(repo, older, newer, api=gh_api):
     return api(f"repos/{repo}/compare/{older}...{newer}").get("status") in ("ahead", "identical")
 
 
+BY_HAND = re.compile(r"^(?:bp|backport)", re.I)
+RELEASE_PART = re.compile(r"release-\d")
+
+
 def backports_of(prs, number):
     """The release branch's pull requests that carry main's pull request `number`: `pr-<number>` in the branch name,
-    as the backport bot writes it, or `(#<number>)` in the title."""
+    as the backport bot writes it, or `(#<number>)` in the title; or one made by hand, a title that says backport and
+    names `#<number>` (ex: "backport #9382 and #9338") or a `bp`/`backport` branch with the number in it (`bp50-9382-9338`). A
+    branch with a `release-x.y` part is the bot's, and its numbers are the release's or a ticket's."""
     named = re.compile(rf"(?<![0-9A-Za-z])pr-{number}(?![0-9])")
-    return [p for p in prs if named.search(p["branch"]) or f"(#{number})" in p["title"]]
+    hand_title, hand_branch = re.compile(rf"\bback-?port.*#{number}(?![0-9])", re.I), re.compile(rf"(?<![0-9A-Za-z]){number}(?![0-9A-Za-z])")
+    return [p for p in prs if named.search(p["branch"]) or f"(#{number})" in p["title"] or hand_title.search(p["title"])
+            or (BY_HAND.match(p["branch"]) and not RELEASE_PART.search(p["branch"]) and hand_branch.search(p["branch"]))]
 
 
 class ReleaseLine:
