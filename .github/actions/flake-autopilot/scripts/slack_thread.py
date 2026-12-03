@@ -383,8 +383,8 @@ def followup_text(mode, label, pr_url, verify, group):
     return needs_person_text(label, pr_url, why, group, verify.get("person_next") or "", verify.get("comment_url") or "")
 
 
-def stopped_text(run_id, reason, run_url, nightly_url="", rel=None):
-    return f"⏭️ *Flake fixer* skipped {run_name(run_id, nightly_url, rel)}: {slack_escape(reason)}. {link(run_url, 'Autopilot run')}"
+def stopped_text(run_id, reason, run_url, nightly_url="", rel=None, with_link=True):
+    return f"⏭️ *Flake fixer* skipped {run_name(run_id, nightly_url, rel)}: {slack_escape(reason)}." + (f" {link(run_url, 'Autopilot run')}" if with_link else "")
 
 
 def day(iso):
@@ -645,7 +645,12 @@ def release_entries(answers, by_key, teams, repo, states, known, rel):
             for how, entry in rows]
 
 
-def report_text(run_id, groups, answers, run_url, qa_group, teams, skipped=(), repo="", states=None, nightly_url="", known=None, rel=None):
+def details(run_url, rel=None):
+    """The autopilot run's link; a release report sends the reader there for the spec names."""
+    return f"{'Spec names and details: ' if rel else ''}{link(run_url, 'Autopilot run')}"
+
+
+def report_text(run_id, groups, answers, run_url, qa_group, teams, skipped=(), repo="", states=None, nightly_url="", known=None, rel=None, with_link=True):
     specs = sum(len(g.get("specs") or []) + len(g.get("covered") or []) for g in list(groups) + list(skipped))
     total = len(groups) + len(skipped)
     count = f"{specs} failed spec{'s' if specs != 1 else ''}"
@@ -664,7 +669,7 @@ def report_text(run_id, groups, answers, run_url, qa_group, teams, skipped=(), r
         lines.append("I reply here when a PR is ready for review or needs a person.")
     elif kinds == {"quiet"}:
         lines.append("No action needed.")
-    lines.append(f"{'Spec names and details: ' if rel else ''}{link(run_url, 'Autopilot run')} · cc {tag(qa_group)}")
+    lines.append(f"{details(run_url, rel) + ' · ' if with_link else ''}cc {tag(qa_group)}")
     return "\n".join(lines)
 
 
@@ -807,8 +812,10 @@ def main(argv=None, send=http, env=None):
         return 0
     # The hand-over or needs-person replies may be there already; a release run's own earlier report can be the thread's first message.
     messages = thread_messages(token, channel, thread, send, parent=bool(rel)) if thread else []
+    split = not thread and bool(args.run_url)
     if groups.get("stop_reason"):
-        text = stopped_text(run_id, stop_phrase(groups["stop_reason"]), args.run_url, run_url, rel)
+        text = stopped_text(run_id, stop_phrase(groups["stop_reason"]), args.run_url, run_url, rel, with_link=not split)
+        follow = link(args.run_url, "Autopilot run")
         marker = (stop_marker(run_id), f"skipped nightly run {run_id}")
     else:
         selected = groups.get("selected") or []
@@ -827,12 +834,17 @@ def main(argv=None, send=http, env=None):
                         known.setdefault("specs", {})[s["full_name"]] = {"flags": {"linear_failed": True}}
         text = report_text(run_id, selected, load_answers(selected, args.answers_dir), args.run_url, qa_group,
                            team_groups(env.get("SLACK_TEAM_GROUPS", "")), groups.get("skipped") or [], repo=args.repo, states=pr_states(messages),
-                           nightly_url=run_url, known=known, rel=rel)
+                           nightly_url=run_url, known=known, rel=rel, with_link=not split)
+        follow = details(args.run_url, rel)
         marker = (report_marker(run_id), f"report for nightly run {run_id}")
+    if rel and args.run_url:
+        marker = (re.escape(link(args.run_url, "Autopilot run")), "this autopilot run's report")
     if thread:
         post_in_thread(token, channel, args.repo, run_id, run_url, marker, text, send, result, thread=thread, messages=messages)
     else:
         posted = slack(token, "chat.postMessage", {"channel": channel, "text": text}, send)
+        if split and posted.get("ts"):
+            slack(token, "chat.postMessage", {"channel": channel, "thread_ts": posted["ts"], "text": follow}, send)
         result.update(posted=True, ts=posted.get("ts"), reason=f"no alert for nightly run {run_id} in the channel, posted the report as its own message")
     record(args.out, args.summary, result)
     return 0

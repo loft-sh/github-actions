@@ -1,6 +1,7 @@
 import email.message
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -956,6 +957,9 @@ class MainTest(unittest.TestCase):
 
 
 RELEASE = {"ref": "v5.0.0-rc.7", "branch": "release-5.0", "forked_at": "2026-11-03T20:55:01Z"}
+AUTOPILOT_RUN = "https://github.com/loft-sh/loft-enterprise/actions/runs/46538494498"
+NEXT_RUN = "https://github.com/loft-sh/loft-enterprise/actions/runs/46999000001"
+SLACK_START = re.compile(r"https://github\.com/loft-sh/loft-enterprise/actions/runs/([1-9][0-9]*)(?![0-9A-Za-z_])")
 
 
 class FakeLine:
@@ -989,12 +993,12 @@ def write_run(tmp, groups, answers, stop_reason="", release=None):
 
 
 class ReportTest(unittest.TestCase):
-    def run_report(self, send, env, groups, answers, stop_reason="", known=None, release=None):
+    def run_report(self, send, env, groups, answers, stop_reason="", known=None, release=None, run_url="https://x/run"):
         with tempfile.TemporaryDirectory() as tmp:
             arts = write_run(tmp, groups, answers, stop_reason, release)
             out = os.path.join(tmp, "o.json")
             argv = ["--mode", "report", "--repo", REPO, "--groups", os.path.join(arts, "flake-autopilot-input", "groups.json"),
-                    "--answers-dir", arts, "--run-url", "https://x/run", "--out", out]
+                    "--answers-dir", arts, "--run-url", run_url, "--out", out]
             if known is not None:
                 path = os.path.join(arts, "flake-autopilot-input", "known.json")
                 if known == "truncated":
@@ -1038,26 +1042,37 @@ class ReportTest(unittest.TestCase):
             "Spec names and details: <u|Autopilot run> · cc @qa-team"])
         self.assertEqual(slack_thread.load_answers([{"label": "feature: storage"}], ""), [{"label": "feature: storage", "result": None}], "a group on main has no spec key")
 
-    def test_a_release_run_with_no_alert_gets_the_report_as_its_own_message_once(self):
+    def test_a_release_run_with_no_alert_starts_a_thread_a_mention_there_can_run_again(self):
         groups = [{"label": "feature: auto-nodes", "specs": [{"full_name": "A one", "history": ["failed"] + ["passed"] * 13}]}]
         answers = [("feature: auto-nodes", {"classification": "bug", "action_taken": "none", "escalated": True, "owner_team": "ENGCP",
                                             "root_cause": "Karpenter never creates the node claim"})]
         env = {"SLACK_BOT_TOKEN": TOKEN, "SLACK_QA_GROUP": "S0QATEAM", "SLACK_TEAM_GROUPS": "ENGCP=S0CP"}
-        send = FakeSlack([page([])])
-        code, result = self.run_report(send, env, groups, answers, release=RELEASE)
-        (post,) = send.posts()
-        self.assertEqual((code, result["posted"], result["ts"]), (0, True, "1794200001.000200"))
+        send = FakeSlack([page([])], post=[{"ok": True, "ts": "7.0"}, {"ok": True, "ts": "7.1"}])
+        code, result = self.run_report(send, env, groups, answers, release=RELEASE, run_url=AUTOPILOT_RUN)
+        root, details = send.posts()
+        self.assertEqual((code, result["posted"], result["ts"]), (0, True, "7.0"))
         self.assertEqual(result["reason"], "no alert for nightly run 42538087111 in the channel, posted the report as its own message")
-        self.assertNotIn("thread_ts", post[1], "a message of its own, not a reply")
-        self.assertEqual(post[1]["text"].split("\n"), [
+        self.assertNotIn("thread_ts", root[1], "a message of its own, not a reply")
+        self.assertEqual(root[1]["text"].split("\n"), [
             f"🤖 *Flake fixer report* · `v5.0.0-rc.7` <{RUN}|nightly run 42538087111> · 1 failed spec, triage only", "",
             "• *auto-nodes* → product bug, reported here first, no issue filed for <!subteam^S0CP>. Karpenter never creates the node claim. · no failure in the last 13 nights on main",
-            "", f"Spec names and details: <https://x/run|Autopilot run> · cc {QA}"])
-        own = reply(post[1]["text"], "7.0")
+            "", f"cc {QA}"])
+        self.assertEqual(set(SLACK_START.findall(root[1]["text"])), {"42538087111"},
+                         "the Slack bot starts a run from a mention only when the thread's first message links one run")
+        self.assertEqual((details[1]["thread_ts"], details[1]["text"]), ("7.0", f"Spec names and details: <{AUTOPILOT_RUN}|Autopilot run>"))
+        own = reply(root[1]["text"], "7.0")
+        thread = [own, reply(details[1]["text"], "7.1"), {"type": "message", "bot_id": "B0AIBOT", "ts": "7.2", "text": f"Started flake autopilot: <{NEXT_RUN}|view run>."}]
         send = FakeSlack([page([own])])
-        send.replies = {"ok": True, "messages": [own]}
-        _, result = self.run_report(send, env, groups, answers, release=RELEASE)
-        self.assertEqual((result["posted"], send.posts()), (False, []), "a second run finds its own report and posts nothing")
+        send.replies = {"ok": True, "messages": thread}
+        _, result = self.run_report(send, env, groups, answers, release=RELEASE, run_url=AUTOPILOT_RUN)
+        self.assertEqual((result["posted"], send.posts(), result["reason"]), (False, [], "the thread already carries this autopilot run's report, nothing posted"),
+                         "a retry of the same run posts nothing twice")
+        send = FakeSlack([page([own])])
+        send.replies = {"ok": True, "messages": thread}
+        _, result = self.run_report(send, env, groups, answers, release=RELEASE, run_url=NEXT_RUN)
+        (post,) = send.posts()
+        self.assertEqual((result["posted"], post[1]["thread_ts"]), (True, "7.0"), "the run the mention started reports in the thread")
+        self.assertEqual(post[1]["text"].split("\n")[-1], f"Spec names and details: <{NEXT_RUN}|Autopilot run> · cc {QA}")
         send = FakeSlack([page([])])
         _, result = self.run_report(send, env, groups, answers)
         self.assertEqual((result["posted"], send.posts(), result["reason"]), (False, [], "no alert for nightly run 42538087111 in the channel, nothing posted"),
@@ -1076,9 +1091,10 @@ class ReportTest(unittest.TestCase):
         self.assertIn("• *auto-nodes* → infra, The runner lost its network. Nothing filed", post[1]["text"])
         send = FakeSlack([page([])])
         _, result = self.run_report(send, env, [], [], stop_reason="too-many-failures: 23 specs failed, limit 8", release=RELEASE)
-        (post,) = send.posts()
+        post, details = send.posts()
         self.assertEqual(post[1]["text"], f"⏭️ *Flake fixer* skipped <{RUN}|nightly run 42538087111> on `v5.0.0-rc.7` (release-5.0): "
-                                          "too many failures (23 specs failed, limit 8), that is infra, not flakes. <https://x/run|Autopilot run>")
+                                          "too many failures (23 specs failed, limit 8), that is infra, not flakes.")
+        self.assertEqual((details[1]["thread_ts"], details[1]["text"]), ("1794200001.000200", "<https://x/run|Autopilot run>"))
 
     def test_the_report_names_every_group_in_the_selection_s_order_and_posts_once(self):
         groups = [{"label": "node-provider: metal3", "specs": [1, 2]}, {"label": "feature: kubectl-shell", "specs": [1]}, {"label": "integration: argocd", "specs": [1]}]
