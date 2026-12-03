@@ -543,10 +543,12 @@ wrapper, and since Ginkgo binds `&&` tighter than `||`, `a) || x` would place
 key-value label written without a set operation (`feature: snapshots` instead of
 `feature: containsAny snapshots`). Start mode sets up Go and builds a small
 checker from `src/labelfilter`, which calls Ginkgo's own `types.ParseLabelFilter`
-on the wrapped form `(<filter>)`, so `/snapshots` is refused too. The
-`reason-guidance` output then carries Ginkgo's reason. A failed Go setup, a
-failed build or a broken checker only logs a warning, so it cannot refuse every
-command.
+on the bare filter and on the wrapped form `(<filter>)`, because some targets run
+one and some the other. A filter that fails only when wrapped, such as the
+unclosed regex `/snapshots`, gets a hint to close it with `/`. Ginkgo's reason
+quotes what the commenter typed, so it goes to the run log and not into
+`reason-guidance`. A failed Go setup, a failed build or a broken checker only
+logs a warning, so it cannot refuse every command.
 
 The parse check arrived in `v2`, because start mode now downloads Go and the
 checker's modules, which needs network egress. `v1` does not check the parse.

@@ -458,7 +458,7 @@ checker() {
 }
 
 @test "filter_parse_error: a rejected filter returns false with Ginkgo's reason" {
-  checker 1 "Invalid set operation 'audit'."
+  checker 3 "Invalid set operation 'audit'."
   run filter_parse_error "managementv1: audit"
   [ "$status" -eq 1 ]
   ! filter_parse_error "managementv1: audit"
@@ -466,29 +466,41 @@ checker() {
 }
 
 @test "filter_parse_error: a broken checker warns and does not refuse the command" {
-  checker 2 "usage: labelfilter <ginkgo-label-filter>"
-  run filter_parse_error "snapshots"
-  [ "$status" -eq 0 ]
-  [[ "$output" == "::warning::"*"exit 2"* ]]
+  # Exit 1 is the Go runtime failing to start, for example on an unsupported CPU.
+  for code in 1 2; do
+    checker "$code" "This program can only be run on AMD64 processors with v4 microarchitecture support."
+    run filter_parse_error "snapshots"
+    [ "$status" -eq 0 ]
+    [[ "$output" == "::warning::"*"exit ${code}"* ]]
+  done
 }
 
 @test "refusal_details: malformed filter explains unbalanced parentheses by default" {
-  FILTER_PARSE_ERROR=""
+  FILTER_REFUSAL=""
   refusal_details "malformed-filter" "/test-e2e" ""
   [ "$REFUSAL_TITLE" = '`malformed-filter`' ]
   [ "$REFUSAL_GUIDANCE" = "The filter has unbalanced parentheses." ]
 }
 
-@test "refusal_details: malformed filter shows Ginkgo's reason and the keyed-label syntax" {
-  FILTER_PARSE_ERROR="Invalid set operation 'audit'."
+@test "refusal_details: a filter Ginkgo rejects points to the run log and the keyed-label syntax" {
+  FILTER_REFUSAL="syntax"
   refusal_details "malformed-filter" "/test-e2e" ""
-  [ "$REFUSAL_GUIDANCE" = 'Ginkgo cannot parse the filter: Invalid set operation '"'audit'"'. A label that contains `:` is a key-value label and needs a set operation, for example `/test-e2e feature: containsAny snapshots`. Do not quote the filter.' ]
+  [ "$REFUSAL_GUIDANCE" = 'Ginkgo cannot parse the filter. The run log has Ginkgo'"'"'s reason. A label that contains `:` is a key-value label and needs a set operation, for example `/test-e2e feature: containsAny snapshots`. Do not quote the filter.' ]
 }
 
-@test "refusal_details: a pipe in Ginkgo's reason cannot break the reply table" {
-  FILTER_PARSE_ERROR="Unexpected token '||'."
+@test "refusal_details: a filter that fails only inside parentheses asks to close the regex" {
+  FILTER_REFUSAL="unclosed-regex"
   refusal_details "malformed-filter" "/test-e2e" ""
-  [[ "$REFUSAL_GUIDANCE" == *"'\\|\\|'"* ]]
+  [ "$REFUSAL_GUIDANCE" = 'The filter does not parse inside parentheses, which usually means a regular expression is not closed. Close it with `/`, for example `/test-e2e /snapshots/`.' ]
+}
+
+@test "refusal_details: Ginkgo's reason, which echoes the comment, never reaches the reply" {
+  FILTER_PARSE_ERROR="Invalid set operation '<!-- marker --> @someone'."
+  for kind in syntax unclosed-regex; do
+    FILTER_REFUSAL="$kind"
+    refusal_details "malformed-filter" "/test-e2e" ""
+    [[ "$REFUSAL_GUIDANCE" != *"marker"* && "$REFUSAL_GUIDANCE" != *"@someone"* ]]
+  done
 }
 
 # --- filter_is_balanced ------------------------------------------------------

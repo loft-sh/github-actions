@@ -300,8 +300,9 @@ filter_is_balanced() {
 }
 
 # filter_parse_error <string> — false, with FILTER_PARSE_ERROR set to Ginkgo's
-# reason, when the checker in LABELFILTER_BIN rejects the filter. A missing or
-# broken checker only warns, so it cannot refuse every command.
+# reason, when the checker in LABELFILTER_BIN rejects the filter (exit 3). Any
+# other failure only warns, so a broken checker cannot refuse every command.
+# shellcheck disable=SC2034 # FILTER_PARSE_ERROR is an output for start.sh and tests.
 filter_parse_error() {
   local output status=0
   FILTER_PARSE_ERROR=""
@@ -311,7 +312,7 @@ filter_parse_error() {
   output="$("$LABELFILTER_BIN" "${1-}" 2>&1)" || status=$?
   case "$status" in
     0) return 0 ;;
-    1) FILTER_PARSE_ERROR="$output"; return 1 ;;
+    3) FILTER_PARSE_ERROR="$output"; return 1 ;;
     *) echo "::warning::the label filter checker failed with exit ${status}: ${output}"; return 0 ;;
   esac
 }
@@ -538,11 +539,18 @@ refusal_details() {
       ;;
     malformed-filter)
       REFUSAL_TITLE="\`malformed-filter\`"
-      REFUSAL_GUIDANCE="The filter has unbalanced parentheses."
-      # The guidance lands in a Markdown table cell, so a pipe must be escaped.
-      if [[ -n "${FILTER_PARSE_ERROR:-}" ]]; then
-        REFUSAL_GUIDANCE="Ginkgo cannot parse the filter: ${FILTER_PARSE_ERROR//|/\\|} A label that contains \`:\` is a key-value label and needs a set operation, for example \`${command_word} feature: containsAny snapshots\`. Do not quote the filter."
-      fi
+      # Ginkgo's reason echoes what the commenter typed, so it stays in the run log.
+      case "${FILTER_REFUSAL:-}" in
+        syntax)
+          REFUSAL_GUIDANCE="Ginkgo cannot parse the filter. The run log has Ginkgo's reason. A label that contains \`:\` is a key-value label and needs a set operation, for example \`${command_word} feature: containsAny snapshots\`. Do not quote the filter."
+          ;;
+        unclosed-regex)
+          REFUSAL_GUIDANCE="The filter does not parse inside parentheses, which usually means a regular expression is not closed. Close it with \`/\`, for example \`${command_word} /snapshots/\`."
+          ;;
+        *)
+          REFUSAL_GUIDANCE="The filter has unbalanced parentheses."
+          ;;
+      esac
       ;;
     not-a-pull-request)
       REFUSAL_TITLE="\`not-a-pull-request\`"

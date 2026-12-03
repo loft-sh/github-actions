@@ -207,10 +207,17 @@ if ! filter_is_balanced "$filter"; then
   finish_and_exit
 fi
 
-# Callers run Ginkgo on `(<filter>) && ...`, so the wrapped form is what must parse.
+# Some targets run Ginkgo on the bare filter, others on `(<filter>) && ...`, so both must parse.
+if ! filter_parse_error "$filter"; then
+  reason="malformed-filter"
+  FILTER_REFUSAL="syntax"
+  echo "::notice::${command_word} filter cannot be parsed by Ginkgo: ${FILTER_PARSE_ERROR}"
+  finish_and_exit
+fi
 if ! filter_parse_error "($filter)"; then
   reason="malformed-filter"
-  echo "::notice::${command_word} filter cannot be parsed by Ginkgo: ${FILTER_PARSE_ERROR}"
+  FILTER_REFUSAL="unclosed-regex"
+  echo "::notice::${command_word} filter cannot be parsed by Ginkgo inside parentheses: ${FILTER_PARSE_ERROR}"
   finish_and_exit
 fi
 

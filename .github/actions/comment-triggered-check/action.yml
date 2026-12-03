@@ -248,6 +248,9 @@ runs:
       env:
         GOFLAGS: ''
         GOWORK: 'off'
+        GOAMD64: v1
+        GOOS: ''
+        GOARCH: ''
       run: rm -f "$RUNNER_TEMP/labelfilter" && go build -C "${{ github.action_path }}/src/labelfilter" -o "$RUNNER_TEMP/labelfilter" .
 
     - name: Start

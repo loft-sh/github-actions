@@ -77,5 +77,5 @@ START="$BATS_TEST_DIRNAME/../src/start.sh"
     [ "$output" = "true" ]
   done
   run yq -r '.runs.steps[] | select(.name == "Build the label filter checker") | .env | to_entries | map(.key + "=" + .value) | join(",")' "$ACTION"
-  [ "$output" = "GOFLAGS=,GOWORK=off" ]
+  [ "$output" = "GOFLAGS=,GOWORK=off,GOAMD64=v1,GOOS=,GOARCH=" ]
 }

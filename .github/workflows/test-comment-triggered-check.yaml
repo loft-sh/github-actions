@@ -147,7 +147,7 @@ jobs:
           author-association: MEMBER
           pr-number: '1'
 
-      - name: Verify the unparsable filter was refused with Ginkgo's reason
+      - name: Verify the unparsable filter was refused without echoing it
         env:
           REASON: ${{ steps.unparsable-filter.outputs.reason }}
           GUIDANCE: ${{ steps.unparsable-filter.outputs.reason-guidance }}
@@ -156,7 +156,8 @@ jobs:
           echo "reason=$REASON should-run=$SHOULD_RUN guidance=$GUIDANCE"
           [[ "$REASON" == "malformed-filter" ]]
           [[ "$SHOULD_RUN" == "false" ]]
-          [[ "$GUIDANCE" == *"Invalid set operation"* ]]
+          [[ "$GUIDANCE" == "Ginkgo cannot parse the filter."* ]]
+          [[ "$GUIDANCE" != *"audit"* ]]
 
       - name: A filter that breaks only once wrapped is refused through the built checker
         id: wrapped-filter
@@ -168,14 +169,14 @@ jobs:
           author-association: MEMBER
           pr-number: '1'
 
-      - name: Verify the wrapped filter was refused with Ginkgo's reason
+      - name: Verify the wrapped filter was refused with the regex hint
         env:
           REASON: ${{ steps.wrapped-filter.outputs.reason }}
           GUIDANCE: ${{ steps.wrapped-filter.outputs.reason-guidance }}
         run: |
           echo "reason=$REASON guidance=$GUIDANCE"
           [[ "$REASON" == "malformed-filter" ]]
-          [[ "$GUIDANCE" == *"Mismatched '('"* ]]
+          [[ "$GUIDANCE" == *"a regular expression is not closed"* ]]
 
       # No module cache and no proxy, so the checker build fails.
       - name: A failed checker build does not stop start mode
