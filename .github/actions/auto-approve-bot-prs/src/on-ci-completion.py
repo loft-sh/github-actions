@@ -9,6 +9,11 @@ from pathlib import Path
 from urllib.parse import quote
 
 
+# The QA review gate (qa-review-gate/src/gate.py) publishes `qa-review` through GitHub Actions
+# and marks the pass it gives a head the bot made with this external id.
+QA_REVIEW, BOT_PASS, GITHUB_ACTIONS_APP = "qa-review", "qa-review-gate:bot", 15368
+
+
 class Skip(Exception):
     """An expected policy miss, reevaluated on the next completion event."""
 
@@ -130,11 +135,23 @@ def eligible(pr, repo, sha, authors, skip_labels):
     )
 
 
+def bot_pass(runs):
+    """Leave the head for a person unless the QA review gate gave it the bot pass.
+    The gate gives that pass only to a head the bot itself made; a head a person added to
+    the backport gets a scope pass, a verdict or an override instead. A repo without the
+    gate has no such run, and nothing changes there."""
+    own = [c for c in runs if c["name"] == QA_REVIEW and c["app"]["id"] == GITHUB_ACTIONS_APP]
+    if own and (max(own, key=lambda c: c["id"]).get("external_id") or "").partition("^")[0] != BOT_PASS:
+        raise Skip("the QA review gate did not give this head the bot pass; a person approves it")
+
+
 def gate(api, repo, pr):
     if pr["mergeable"] is not True:
         raise Skip("mergeability is unknown or conflicted; rerun after resolving")
     requirements = required_checks(api, repo, pr["base"]["ref"])
-    green(requirements, *check_signals(api, repo, pr["head"]["sha"]))
+    runs, statuses = check_signals(api, repo, pr["head"]["sha"])
+    green(requirements, runs, statuses)
+    bot_pass(runs)
     # GitHub prefers test-merge results when they exist. Never fall back to a
     # green head if the current test merge has published non-green checks.
     merge_sha = pr.get("merge_commit_sha")

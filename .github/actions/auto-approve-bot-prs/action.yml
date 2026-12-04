@@ -93,8 +93,20 @@ runs:
         WAIT_SLEEP_SECONDS: ${{ inputs.wait-sleep-seconds }}
       run: ${{ github.action_path }}/src/wait-for-ci.sh
 
-    - name: Check mergeability after CI
+    - name: Check the QA review gate's bot pass (backports only)
       if: steps.ci.outputs.ci_green == 'true'
+      id: botpass
+      shell: bash
+      env:
+        # The CI read token, like the wait above: this only reads check runs.
+        GH_TOKEN: ${{ inputs.ci-read-token || github.token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        PR_BRANCH: ${{ github.event.pull_request.head.ref }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: ${{ github.action_path }}/src/check-qa-bot-pass.sh
+
+    - name: Check mergeability after CI
+      if: steps.botpass.outputs.proceed == 'true'
       id: recheck
       shell: bash
       env:

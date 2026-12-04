@@ -91,7 +91,8 @@ pass on a head that is now in scope. A trusted bot PR whose exemption was declin
 the bot did not push, or a bot push on a head the gate had not passed) is graded the same
 way as a PR a person opened: it passes when it touches no QA-owned path, and gets the
 waiting checks when it does. A person's conflict fix on a dependency backport then needs no
-override, and no such head stays without a check. The panel never runs on a PR outside the
+override, and no such head stays without a check. It still needs a person's approval:
+`auto-approve-bot-prs` approves a backport head only when it carries the bot pass. The panel never runs on a PR outside the
 QA-owned paths, so without this pass a required check would block Renovate, version bumps
 and every code-only change. A PR
 that does touch one of those paths gets the waiting checks above from this step: the panel's
