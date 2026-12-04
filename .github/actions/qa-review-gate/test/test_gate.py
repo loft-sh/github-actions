@@ -1341,21 +1341,40 @@ def test_pr_diff_refuses_a_compare_the_api_may_have_cut(monkeypatch):
         gate.pr_diff("o/r", "main", HEAD, "tok")
 
 
-def test_pr_diff_reads_the_pr_files_when_the_compare_is_at_its_cap(monkeypatch):
-    # vcluster-pro#2811: 598 files, 592 under vendor/; the compare stops at 300.
+def big_pr_api(pr_bases, merge_bases, listed=None):
+    """A PR of 401 files whose compare stops at the cap. `pr_bases` are the base commits the PR
+    reports, one per read; `merge_bases` maps a compare's base to the merge base it reports."""
     spec = {"filename": "e2e/a.go", "patch": '@@ -40,0 +41 @@\n+\tIt("new", func() {'}
+    reads = iter(pr_bases)
     def api(args, token, payload=None):
         if "/compare/" in args[0]:
-            return {"files": [{"filename": f"vendor/f{i}.go"} for i in range(gate.COMPARE_FILE_CAP)]}
+            base = args[0].split("/compare/")[1].split("...")[0]
+            return {"files": [{"filename": f"vendor/f{i}.go"} for i in range(gate.COMPARE_FILE_CAP)],
+                    "merge_base_commit": {"sha": merge_bases[base]}}
         if args[0] == "repos/o/r/pulls/12":
-            return {"head": {"sha": HEAD}, "base": {"ref": "main"}, "changed_files": 401}
-        return [[{"filename": f"vendor/f{i}.go"} for i in range(100)] for _ in range(4)] + [[spec]]
-    monkeypatch.setattr(gate, "gh_api", api)
+            return {"head": {"sha": HEAD}, "base": {"ref": "main", "sha": next(reads)}, "changed_files": 401}
+        return listed or [[{"filename": f"vendor/f{i}.go"} for i in range(p, p + 100)] for p in range(0, 400, 100)] + [[spec]]
+    return api
+
+
+def test_pr_diff_reads_the_pr_files_when_the_compare_is_at_its_cap(monkeypatch):
+    # vcluster-pro#2811: 598 files, 592 under vendor/; the compare stops at 300.
+    monkeypatch.setattr(gate, "gh_api", big_pr_api([BASE, BASE], {"main": "m1", BASE: "m1"}))
     assert gate.added_specs(gate.pr_diff("o/r", "main", HEAD, "tok", 12)) == [
         {"path": "e2e/a.go", "line": 41, "text": "new"}]
-    # The PR now targets another base: its file list is a different diff.
+
+
+@pytest.mark.parametrize("pr_bases,merge_bases,base_ref,listed", [
+    ([BASE, BASE], {"release-1.0": "m1", BASE: "m1"}, "release-1.0", None),  # the PR targets another base
+    ([BASE, BASE], {"main": "m1", BASE: "m0"}, "main", None),                # the PR's base commit gives another merge base
+    ([BASE, "c" * 40], {"main": "m1", BASE: "m1", "c" * 40: "m2"}, "main", None),  # the base moved during the pages
+    ([BASE, BASE], {"main": "m1", BASE: "m1"}, "main",
+     [[{"filename": f"other/f{i}.go"} for i in range(100)] for _ in range(4)] + [[{"filename": "x.go"}]]),  # another diff
+])
+def test_pr_diff_refuses_a_pr_files_list_it_cannot_tie_to_the_compare(monkeypatch, pr_bases, merge_bases, base_ref, listed):
+    monkeypatch.setattr(gate, "gh_api", big_pr_api(pr_bases, merge_bases, listed))
     with pytest.raises(gate.GateError):
-        gate.pr_diff("o/r", "release-1.0", HEAD, "tok", 12)
+        gate.pr_diff("o/r", base_ref, HEAD, "tok", 12)
 
 
 def ci_api(head=HEAD, files=None, artifacts=("ginkgo-report",), check_runs=()):

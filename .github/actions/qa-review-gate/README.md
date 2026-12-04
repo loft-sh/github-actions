@@ -206,7 +206,8 @@ tree that gained specs has reported, then turns success or failure. A run that
 uploaded no report (a build failure) keeps the other trees' recorded results and asks
 a person only for a tree with new specs that still has none. A compare at its cap
 (300 files) falls back to the PR's paginated file list while the PR still sits on the
-graded head and base. A list that is cut too (3000 files), or a PR that moved on, gets
+graded head and its base commit gives the same merge base as the compare. A list that is
+cut too (3000 files), a list the gate cannot tie to the compare, or a PR that moved on, gets
 `action_required`: re-run `/test-e2e` or a lead overrides.
 
 Assigning the author (on `needs_human`) and requesting the QA team's review (on

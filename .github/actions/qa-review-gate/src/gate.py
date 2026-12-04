@@ -932,11 +932,25 @@ def download_report(repo, artifact, dest, token):
 def pr_diff(repo, base_ref, head_sha, token, number=None):
     """The diff of the commits an e2e run tested: the PR base compared with the run's head
     (three dots, so from the merge base), in the `+++ b/<path>` shape added_specs reads.
-    A compare at its cap falls back to the PR files list while the PR sits on that head and base."""
-    files = gh_api([f"repos/{repo}/compare/{base_ref}...{head_sha}"], token).get("files") or []
+    A compare at its cap falls back to the PR files list, and only while the PR sits on that
+    head and its base commit gives the compare's merge base."""
+    compare = gh_api([f"repos/{repo}/compare/{base_ref}...{head_sha}"], token)
+    files = compare.get("files") or []
     if len(files) >= COMPARE_FILE_CAP:
-        files = full_pr_files(repo, number, token, lambda pr: (
-            (pr.get("head") or {}).get("sha"), (pr.get("base") or {}).get("ref")) == (head_sha, base_ref))
+        merge_base, proven = (compare.get("merge_base_commit") or {}).get("sha"), {}
+        def same(pr):
+            # The PR list is a diff from the merge base of the PR's own base commit: it is the
+            # compare's diff only when both start from the same merge base.
+            base = pr.get("base") or {}
+            if ((pr.get("head") or {}).get("sha"), base.get("ref")) != (head_sha, base_ref) or not merge_base or not base.get("sha"):
+                return False
+            if base["sha"] not in proven:
+                own = gh_api([f"repos/{repo}/compare/{base['sha']}...{head_sha}"], token)
+                proven[base["sha"]] = (own.get("merge_base_commit") or {}).get("sha") == merge_base
+            return proven[base["sha"]]
+        cut, files = files, full_pr_files(repo, number, token, same)
+        if not {f["filename"] for f in cut} <= {f.get("filename") for f in files}:
+            raise GateError("the PR files list lacks files the compare lists; they are not the same diff")
     for f in files:
         path = f["filename"]
         if (path.endswith(".go") and "/e2e" in f"/{path}" and f.get("additions", 1) > 0 and not f.get("patch")
