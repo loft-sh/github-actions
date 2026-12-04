@@ -45,6 +45,17 @@ def report(*specs, succeeded=None, reasons=None):
 
 
 class SettingsTest(unittest.TestCase):
+    def test_a_reported_path_is_mapped_to_the_tree_and_the_roots_end_in_a_slash(self):
+        with mock.patch.dict(os.environ, {"FLAKE_AUTOPILOT_PATH_MAP": "vendor/github.com/loft-sh/vcluster/=staging/github.com/loft-sh/vcluster/", "FLAKE_AUTOPILOT_TEST_ROOTS": "e2e, staging/github.com/loft-sh/vcluster/e2e/"}):
+            marker = collect_nightly.RUNNER_PATH_MARKER
+            self.assertEqual(collect_nightly.trim_path(f"/home/runner/work{marker}vendor/github.com/loft-sh/vcluster/e2e/coredns/coredns.go"),
+                             "staging/github.com/loft-sh/vcluster/e2e/coredns/coredns.go", "the symlink the report prints becomes the directory the tree has")
+            self.assertEqual(collect_nightly.trim_path(f"/home/runner/work{marker}e2e/x.go"), "e2e/x.go", "a path under no mapped prefix stays")
+            self.assertEqual(collect_nightly.test_roots(), ("e2e/", "staging/github.com/loft-sh/vcluster/e2e/"))
+        with mock.patch.dict(os.environ, {"FLAKE_AUTOPILOT_PATH_MAP": "", "FLAKE_AUTOPILOT_TEST_ROOTS": ""}):
+            self.assertEqual(collect_nightly.trim_path(f"/home/runner/work{marker}e2e/x.go"), "e2e/x.go")
+            self.assertEqual(collect_nightly.test_roots(), ("e2e/",), "the loft-enterprise default when the setting is empty")
+
     def test_the_repositorys_settings_come_from_the_environment_and_fall_back_to_loft_enterprise(self):
         with mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "loft-sh/loft-enterprise"}, clear=False):
             self.assertEqual(collect_nightly.runner_path_marker(), "/loft-enterprise/loft-enterprise/")

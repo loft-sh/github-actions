@@ -9,7 +9,7 @@ import re
 import subprocess
 import sys
 
-from collect_nightly import gh_api, redact, repo_name, shares, write_output
+from collect_nightly import gh_api, redact, repo_name, shares, test_roots, write_output
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T[0-9:.]+Z ?")
@@ -152,6 +152,7 @@ def build(group, nightly, log_text, reruns=None, reruns_skipped=False, known=Non
         specs.append(entry)
     data = {
         "repo": nightly.get("repo", "loft-sh/loft-enterprise"),
+        "test_roots": list(test_roots()),
         "nightly_run": {
             "id": run.get("run_id"),
             "url": run.get("url"),

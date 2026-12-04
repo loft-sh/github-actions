@@ -65,7 +65,8 @@ class SettingsTest(unittest.TestCase):
         expected = {"FLAKE_AUTOPILOT_NIGHTLY_WORKFLOW": "E2E Ginkgo nightly tests", "FLAKE_AUTOPILOT_NIGHTLY_WORKFLOW_FILE": "e2e-ginkgo-nightly.yaml",
                     "FLAKE_AUTOPILOT_REPORT_ARTIFACT": collect_nightly.REPORT_ARTIFACT, "FLAKE_AUTOPILOT_E2E_WORKFLOW": rerun_specs.WORKFLOW,
                     "FLAKE_AUTOPILOT_E2E_OPTIONAL_INPUTS": rerun_specs.OPTIONAL_INPUTS, "FLAKE_AUTOPILOT_IGNORED_LABELS": "",
-                    "FLAKE_AUTOPILOT_IGNORED_LABEL_PREFIXES": "", "FLAKE_AUTOPILOT_LINT": "hack/flake-lint.sh"}
+                    "FLAKE_AUTOPILOT_IGNORED_LABEL_PREFIXES": "", "FLAKE_AUTOPILOT_LINT": "hack/flake-lint.sh",
+                    "FLAKE_AUTOPILOT_TEST_ROOTS": "e2e/", "FLAKE_AUTOPILOT_PATH_MAP": ""}
         for name in ("flake-autopilot.yaml", "flake-autopilot-verify.yaml"):
             with open(os.path.join(WORKFLOWS, name)) as f:
                 text = f.read()
@@ -791,6 +792,13 @@ class VerifyMainTest(unittest.TestCase):
         self.assertEqual((code, saved["verdict"]), (1, "blocked"))
         self.assertEqual([c[:2] for c in calls], [("pr", "edit"), ("pr", "comment")])
         self.assertIn("files outside `e2e/`: `.github/scripts/flake-autopilot/agent_result.py`", calls[-1][-1])
+
+    def test_the_test_roots_decide_which_files_are_outside(self):
+        with mock.patch.dict(os.environ, {"FLAKE_AUTOPILOT_TEST_ROOTS": "e2e/,staging/github.com/loft-sh/vcluster/e2e/"}):
+            code, calls, saved, _ = self.main_with([], [], files=("e2e/x.go", "staging/github.com/loft-sh/vcluster/e2e/y.go", "vendor/github.com/loft-sh/vcluster/e2e/z.go"))
+        self.assertEqual((code, saved["verdict"]), (1, "blocked"))
+        self.assertIn("files outside `e2e/` or `staging/github.com/loft-sh/vcluster/e2e/`: `vendor/github.com/loft-sh/vcluster/e2e/z.go`", calls[-1][-1],
+                      "the staged OSS test is inside the vcluster-pro roots, the vendor symlink is not")
 
     def test_failed_before_the_last_round_exits_zero_and_in_the_last_round_or_blocked_exits_one(self):
         code, calls, saved, _ = self.main_with([run(1, failed={"Deletion blocks": "boom"}), run(2), run(3)], [check()])

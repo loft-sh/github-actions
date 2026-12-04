@@ -14,7 +14,7 @@ import tempfile
 import time
 from datetime import datetime, timezone
 
-from collect_nightly import DOWNLOAD_ERRORS, FAIL_STATES, download_report, parse_report, redact, setting, write_output
+from collect_nightly import DOWNLOAD_ERRORS, FAIL_STATES, download_report, parse_report, redact, setting, test_roots, write_output
 from known_issues import MAX_KEY, failure_core, stamped_specs
 from rerun_specs import FIND_MINUTES, dispatch, e2e_workflow, find_runs, gh, gh_api, wait_runs
 from slack_thread import said
@@ -853,9 +853,11 @@ def verify(args):
         finish(args, result)
         return exit_code(result, last_round)
     files = pr_files(args.repo, pr["number"])
-    outside = [f for f in files if not f.startswith("e2e/")]
-    if outside:  # a bot commit outside e2e/ would run with the Ginkgo workflow's credentials; a person decides
-        result = {**base, "files": files, "verdict": "blocked", "reason": "files outside `e2e/`: " + ", ".join(f"`{f}`" for f in outside[:8])}
+    roots = test_roots()
+    outside = [f for f in files if not f.startswith(roots)]
+    if outside:  # a bot commit outside the test roots would run with the Ginkgo workflow's credentials; a person decides
+        where = " or ".join(f"`{r}`" for r in roots)
+        result = {**base, "files": files, "verdict": "blocked", "reason": f"files outside {where}: " + ", ".join(f"`{f}`" for f in outside[:8])}
         record(args, pr, result, last_round)
         finish(args, result)
         return exit_code(result, last_round)

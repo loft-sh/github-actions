@@ -32,6 +32,21 @@ def report_artifact():
     return setting("REPORT_ARTIFACT", REPORT_ARTIFACT)
 
 
+def test_roots():
+    """The directories a flake fix may change, comma-separated in `FLAKE_AUTOPILOT_TEST_ROOTS`, each ending in a slash:
+    `e2e/` alone in loft-enterprise, `e2e/` and the staged OSS tests in vcluster-pro."""
+    roots = [r.strip() for r in setting("TEST_ROOTS", "e2e/").split(",") if r.strip()]
+    return tuple(r if r.endswith("/") else r + "/" for r in roots) or ("e2e/",)
+
+
+def path_map():
+    """Path prefixes a report prints differently from the tree, `from=to` pairs comma-separated in
+    `FLAKE_AUTOPILOT_PATH_MAP`. vcluster-pro reports its staged OSS specs under `vendor/.../vcluster/`, a symlink the
+    GitHub API cannot read, while the files live under `staging/.../vcluster/`."""
+    pairs = [p.split("=", 1) for p in setting("PATH_MAP", "").split(",") if "=" in p]
+    return [(a.strip(), b.strip()) for a, b in pairs if a.strip()]
+
+
 def repo_name(repo=None):
     """The name of `owner/name`, the repository the workflow runs in when none is given."""
     return (repo or os.environ.get("GITHUB_REPOSITORY") or "loft-sh/loft-enterprise").rsplit("/", 1)[-1]
@@ -232,7 +247,12 @@ def spec_labels(spec):
 
 
 def trim_path(path):
-    return (path or "").split(RUNNER_PATH_MARKER)[-1]
+    """The path as the tree has it: what follows the runner's checkout marker, with a mapped prefix replaced."""
+    p = (path or "").split(RUNNER_PATH_MARKER)[-1]
+    for reported, real in path_map():
+        if p.startswith(reported):
+            return real + p[len(reported):]
+    return p
 
 
 def parse_report(report, entries=False, warned=None):
