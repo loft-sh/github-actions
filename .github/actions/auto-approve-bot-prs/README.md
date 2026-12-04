@@ -199,6 +199,15 @@ The backport workflow's AI pass labels its PRs `backport-ai-resolved`, so a
 caller that wants AI-written backports reviewed passes
 `skip-labels: backport-ai-resolved`.
 
+A backport head that a person pushed is also left for a person. In a repo that
+runs the QA review gate (`qa-review-gate`), the gate gives its bot pass
+(`qa-review` from GitHub Actions with the external id `qa-review-gate:bot`) only
+to a head the bot itself made. When the newest `qa-review` run on the head is
+anything else (an out-of-scope pass, a panel verdict, an override), neither
+approval path approves, so a person who pushes a conflict fix cannot merge it on
+the bot's approval alone. A repo without the gate has no such run and is not
+affected. If the run cannot be read, the PR is not approved.
+
 ## Merging
 
 With `auto-merge: true` the action tries a **plain merge first**, and uses
@@ -310,7 +319,7 @@ split:
 | Step | Token |
 |------|-------|
 | `check-pr-ready`, `check-pr-after-ci`, *Approve PR* | `github-token` (PAT) |
-| *Wait for other CI to pass* | `ci-read-token`, defaulting to `GITHUB_TOKEN` |
+| *Wait for other CI to pass*, `check-qa-bot-pass` | `ci-read-token`, defaulting to `GITHUB_TOKEN` |
 | *Merge PR* | `merge-token`, defaulting to `github-token` |
 
 Do not point `ci-read-token` at the approving PAT.

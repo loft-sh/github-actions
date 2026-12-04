@@ -899,20 +899,35 @@ def test_main_sweep_mode_with_a_pr_number_grades_that_pr(tmp_path, monkeypatch, 
     assert "#12" in capsys.readouterr().out
 
 
-def test_a_declined_bot_exemption_never_takes_the_scope_pass(monkeypatch):
-    # A person's conflict fix on a docs-only backport: no QA path, still no pass.
-    event = backport_event(sender="roehrijn", action="synchronize")
-    monkeypatch.setattr(gate, "gh_api", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no lookup")))
-    decision = gate.decide_pull_request(event, "o/r", "tok", BOTS, QA_PATHS, "qa-review")
-    assert decision == {"skip": "only a head the bot pushed passes; the panel reviews this head", "final": True}
+def declined_backport(monkeypatch, files, sender="roehrijn"):
+    """The decision for a later head of a bot backport that does not take the bot pass."""
+    pr = {**backport_pr(), "base": {"sha": BASE, "ref": "release-5.0"}}
+    def api(args, token, payload=None):
+        if args[0] == "repos/o/r/pulls/9444":
+            return pr
+        return files_api(files)(args, token, payload)
+    monkeypatch.setattr(gate, "gh_api", api)
+    monkeypatch.setattr(gate, "pr_diff", lambda *a: "")
+    return gate.decide_pull_request(backport_event(pr, sender=sender, action="synchronize"), "o/r", "tok", BOTS,
+                                    QA_PATHS, "qa-review", passed_before=lambda sha: False)
 
 
-def test_a_bot_push_on_an_unpassed_head_never_takes_the_scope_pass(monkeypatch):
-    event = backport_event(action="synchronize")
-    monkeypatch.setattr(gate, "gh_api", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no lookup")))
-    decision = gate.decide_pull_request(event, "o/r", "tok", BOTS, QA_PATHS, "qa-review",
-                                        passed_before=lambda sha: False)
-    assert decision["final"] and "had not passed" in decision["skip"]
+@pytest.mark.parametrize("sender", ["roehrijn", "loft-bot"])
+def test_a_declined_bot_exemption_outside_the_qa_paths_passes_as_out_of_scope(monkeypatch, sender):
+    # A person's conflict fix on a dependency backport, or a bot push on an unpassed head: no QA path.
+    decision = declined_backport(monkeypatch, ["go.mod", "vendor/modules.txt"], sender)
+    assert [(c["name"], c["conclusion"], c["head_sha"]) for c in decision["checks"]] == [
+        ("qa-review", "success", HEAD), ("qa-test-run", "success", HEAD)]
+    assert all("out of scope" in c["title"] for c in decision["checks"])
+
+
+@pytest.mark.parametrize("sender", ["roehrijn", "loft-bot"])
+def test_a_declined_bot_exemption_on_a_qa_path_waits_for_the_panel(monkeypatch, sender):
+    # The head must not stay without a check: the author has to see what to do.
+    decision = declined_backport(monkeypatch, ["e2e/suite_test.go"], sender)
+    review = next(c for c in decision["checks"] if c["name"] == "qa-review")
+    assert review["conclusion"] == "action_required" and "/vcluster-review" in review["title"]
+    assert {c["name"] for c in decision["checks"]} == {"qa-review", "qa-test-run"}
 
 
 def test_sweep_passes_only_open_prs_without_a_check_that_touch_no_qa_path(monkeypatch, capsys):
@@ -956,15 +971,17 @@ def test_sweep_passes_only_open_prs_without_a_check_that_touch_no_qa_path(monkey
     assert "sweep started 3 run(s): #2, #3, #4" in capsys.readouterr().out
     # Each dispatched run grades its PR under that head's queue.
     writes.clear()
-    assert gate.sweep_one("o/r", "tok", 2, "2" * 40, BOTS, QA_PATHS, "qa-review", "qa-test-run", "", "https://run", "loft-bot")
+    assert gate.sweep_one("o/r", "tok", 2, "2" * 40, QA_PATHS, "qa-review", "qa-test-run", "", "https://run", "loft-bot")
     assert [(w["name"], w["head_sha"]) for w in writes] == [("qa-review", "2" * 40), ("qa-test-run", "2" * 40)]
-    assert gate.sweep_one("o/r", "tok", 3, "3" * 40, BOTS, QA_PATHS, "qa-review", "qa-test-run", "", "https://run", "loft-bot")
+    assert gate.sweep_one("o/r", "tok", 3, "3" * 40, QA_PATHS, "qa-review", "qa-test-run", "", "https://run", "loft-bot")
     assert [(w["name"], w["conclusion"]) for w in writes[2:]] == [("qa-review", "action_required"), ("qa-test-run", "action_required")]
-    assert not gate.sweep_one("o/r", "tok", 4, "4" * 40, BOTS, QA_PATHS, "qa-review", "qa-test-run", "", "https://run", "loft-bot")
-    assert not gate.sweep_one("o/r", "tok", 1, "1" * 40, BOTS, QA_PATHS, "qa-review", "qa-test-run", "", "https://run", "loft-bot")
+    assert gate.sweep_one("o/r", "tok", 4, "4" * 40, QA_PATHS, "qa-review", "qa-test-run", "", "https://run", "loft-bot")
+    assert [(w["name"], w["conclusion"], w["head_sha"]) for w in writes[4:]] == [
+        ("qa-review", "success", "4" * 40), ("qa-test-run", "success", "4" * 40)]
+    assert not gate.sweep_one("o/r", "tok", 1, "1" * 40, QA_PATHS, "qa-review", "qa-test-run", "", "https://run", "loft-bot")
     out = capsys.readouterr().out
     assert "#3 3333333 QA review: waiting for the panel review, comment /vcluster-review (qa-review, qa-test-run created)" in out
-    assert "::warning::qa-review-gate: #4 4444444 still lacks qa-review, qa-test-run (a trusted bot PR on a later head" in out
+    assert "#4 4444444 QA review: out of scope, no QA-owned path" in out  # a bot backport is graded the same way
     assert "#1 1111111 has both checks" in out
 
 
@@ -972,7 +989,7 @@ def test_sweep_run_skips_a_pr_that_moved_after_it_queued(monkeypatch, capsys):
     pr = {"number": 8, "user": {"login": "roehrijn"}, "head": {"sha": "b" * 40, "ref": "a"}, "base": {"sha": BASE, "ref": "main"}}
     calls = []
     monkeypatch.setattr(gate, "gh_api", lambda args, token, payload=None: calls.append((args, payload)) or pr)
-    assert not gate.sweep_one("o/r", "tok", 8, "a" * 40, BOTS, QA_PATHS, "qa-review", "qa-test-run", "", "https://run", "loft-bot")
+    assert not gate.sweep_one("o/r", "tok", 8, "a" * 40, QA_PATHS, "qa-review", "qa-test-run", "", "https://run", "loft-bot")
     assert calls == [(["repos/o/r/pulls/8"], None)]
     assert "#8 is on bbbbbbb, this run queued for aaaaaaa" in capsys.readouterr().out
 
@@ -999,7 +1016,7 @@ def test_sweep_grades_the_pr_as_it_is_now_and_regrades_after_a_retarget(monkeypa
             return {"id": 1}
         return {}
     monkeypatch.setattr(gate, "gh_api", api)
-    assert gate.sweep_one("o/r", "tok", 6, "6" * 40, BOTS, QA_PATHS, "qa-review", "qa-test-run", "", "https://run", "loft-bot")
+    assert gate.sweep_one("o/r", "tok", 6, "6" * 40, QA_PATHS, "qa-review", "qa-test-run", "", "https://run", "loft-bot")
     assert [(w["name"], w["conclusion"]) for w in writes] == [  # in scope against the base it has now
         ("qa-review", "action_required"), ("qa-test-run", "success")]  # this fake diff adds no spec
     assert "#6 6666666 QA review: waiting for the panel review" in capsys.readouterr().out
@@ -1026,7 +1043,7 @@ def test_sweep_counts_the_missing_checks_on_the_queued_head(monkeypatch):
             return {"id": 1}
         return {}
     monkeypatch.setattr(gate, "gh_api", api)
-    assert gate.sweep_one("o/r", "tok", 7, "8" * 40, BOTS, QA_PATHS, "qa-review", "qa-test-run", "", "https://run", "loft-bot")
+    assert gate.sweep_one("o/r", "tok", 7, "8" * 40, QA_PATHS, "qa-review", "qa-test-run", "", "https://run", "loft-bot")
     assert writes == [("qa-review", "8" * 40), ("qa-test-run", "8" * 40)]
 
 
@@ -1047,7 +1064,7 @@ def test_sweep_retry_creates_only_the_missing_check(monkeypatch):
             return {"id": 1}
         return {}
     monkeypatch.setattr(gate, "gh_api", api)
-    assert gate.sweep_one("o/r", "tok", 5, "5" * 40, BOTS, QA_PATHS, "qa-review", "qa-test-run", "", "https://run", "loft-bot")
+    assert gate.sweep_one("o/r", "tok", 5, "5" * 40, QA_PATHS, "qa-review", "qa-test-run", "", "https://run", "loft-bot")
     assert [w["name"] for w in writes] == ["qa-test-run"]
 
 
@@ -1085,7 +1102,7 @@ def test_backport_needs_the_bot_author_and_the_backport_branch(pr):
                                    backport_event(action="reopened")])
 def test_only_a_head_the_bot_pushed_gets_a_free_pass(event):
     decision = gate.decide_bot(event, BOTS, "qa-review")
-    assert decision == {"skip": "only a head the bot pushed passes; the panel reviews this head", "final": True}
+    assert decision == {"skip": "only a head the bot pushed takes the bot pass; the QA-scope check grades this head"}
 
 
 def test_the_bots_own_later_push_gets_a_free_pass_when_it_builds_on_a_passed_head():
@@ -1096,11 +1113,10 @@ def test_the_bots_own_later_push_gets_a_free_pass_when_it_builds_on_a_passed_hea
     assert asked == ["b" * 40]
 
 
-def test_a_bot_push_on_a_head_the_gate_did_not_pass_goes_to_the_panel():
+def test_a_bot_push_on_a_head_the_gate_did_not_pass_takes_no_bot_pass():
     decision = gate.decide_bot(backport_event(action="synchronize"), BOTS, "qa-review",
                                passed_before=lambda sha: False)
-    assert decision == {"skip": "the bot built on a head the gate had not passed; the panel reviews this head",
-                        "final": True}
+    assert decision == {"skip": "the bot built on a head the gate had not passed; the QA-scope check grades this head"}
 
 
 def test_a_tree_result_graded_against_another_base_is_not_combined(monkeypatch):
@@ -2331,7 +2347,7 @@ def test_sweep_repairs_a_head_that_has_the_checks_but_no_status(monkeypatch, cap
     monkeypatch.setattr(gate, "gh_api", api)
     assert gate.sweep("o/r", "tok", "qa-review", "qa-test-run", "o/r/.github/workflows/gate.yaml@refs/heads/main") == 1
     assert writes == ["repos/o/r/actions/workflows/gate.yaml/dispatches"]
-    assert not gate.sweep_one("o/r", "tok", 9, head, BOTS, QA_PATHS, "qa-review", "qa-test-run", "", "https://run", "loft-bot")
+    assert not gate.sweep_one("o/r", "tok", 9, head, QA_PATHS, "qa-review", "qa-test-run", "", "https://run", "loft-bot")
     assert statuses == [{"context": "qa-review", "state": "success"}, {"context": "qa-test-run", "state": "success"}]
     assert "wrote the status of qa-review, qa-test-run" in capsys.readouterr().out
     assert gate.sweep("o/r", "tok", "qa-review", "qa-test-run", "o/r/.github/workflows/gate.yaml@refs/heads/main") == 0  # repaired: no second run
@@ -2361,6 +2377,6 @@ def test_sweep_writes_the_status_of_a_check_the_head_has_when_the_other_check_is
             return {"files": [{"filename": "docs/a.md"}]}
         return {}
     monkeypatch.setattr(gate, "gh_api", api)
-    assert gate.sweep_one("o/r", "tok", 5, "5" * 40, BOTS, QA_PATHS, "qa-review", "qa-test-run", "", "https://run", "loft-bot")
+    assert gate.sweep_one("o/r", "tok", 5, "5" * 40, QA_PATHS, "qa-review", "qa-test-run", "", "https://run", "loft-bot")
     assert order == ["status qa-review", "check-run qa-test-run", "status qa-test-run"]
 

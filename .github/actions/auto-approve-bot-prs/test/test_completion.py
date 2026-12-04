@@ -120,6 +120,24 @@ class CompletionTests(unittest.TestCase):
                 self.reconcile()
                 self.assertEqual(self.api.writes, [])
 
+    def test_only_a_head_with_the_gate_bot_pass_is_approved(self):
+        def qa(external_id, id=5, app=15368):
+            return {**check("qa-review", id=id, app=app), "external_id": external_id}
+        cases = [("bot pass", [qa("qa-review-gate:bot")], 1),
+                 ("bot pass graded against a base", [qa("qa-review-gate:bot^release-5.0")], 1),
+                 ("no gate in this repo", [], 1),
+                 ("another app's run is not the gate", [qa("qa-review-gate:scope", app=99)], 1),
+                 ("a person's push, out of scope", [qa("qa-review-gate:scope^release-5.0")], 0),
+                 ("override", [qa("qa-review-gate:override")], 0),
+                 ("panel verdict, no external id", [qa("")], 0),
+                 ("override after the bot pass", [qa("qa-review-gate:bot"), qa("qa-review-gate:override", id=6)], 0)]
+        for name, qa_runs, approvals in cases:
+            with self.subTest(name):
+                self.api = FakeGitHub()
+                self.api.runs = [check()] + qa_runs
+                self.evaluate()
+                self.assertEqual(len(self.api.writes), approvals)
+
     def test_reconcile_existing_approval_is_noop(self):
         self.reconcile()
         self.reconcile()
