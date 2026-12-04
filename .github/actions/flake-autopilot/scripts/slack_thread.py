@@ -677,6 +677,20 @@ def record(out, summary, result):
     print(line)
 
 
+def own_root(messages, about, repo, run_url):
+    """Whether the thread's first message is this autopilot run's own post: the nightly's report or stop note (`about`
+    is its marker), posted after this run started. An earlier try of this run posted it as its own message and then
+    failed on the reply with the run's link, which is all that is still missing."""
+    first = messages[0] if messages else {}
+    own_id, _ = nightly_run(run_url)
+    if not own_id or not re.search(about, first.get("text") or ""):
+        return False
+    try:
+        return float(first.get("ts") or 0) >= run_started(repo, own_id)
+    except ValueError:
+        return False
+
+
 def post_in_thread(token, channel, repo, run_id, run_url, marker, text, send, result, thread=None, messages=None, headers=False):
     """Finds the alert (unless given), skips a thread that already carries `marker` (its pattern and its name; with
     `headers` in a reply's first line only), posts `text`; fills `result`."""
@@ -789,15 +803,19 @@ def main(argv=None, send=http, env=None):
                            team_groups(env.get("SLACK_TEAM_GROUPS", "")), groups.get("skipped") or [], repo=args.repo, states=pr_states(messages),
                            nightly_url=run_url, known=known, rel=rel, with_link=not split)
         marker = (report_marker(run_id), f"report for nightly run {run_id}")
+    about = marker
     if rel and args.run_url:
         marker = (re.escape(link(args.run_url, "Autopilot run")), "this autopilot run's report")
-    if thread:
-        post_in_thread(token, channel, args.repo, run_id, run_url, marker, text, send, result, thread=thread, messages=messages)
-    else:
+    if not thread:
         posted = slack(token, "chat.postMessage", {"channel": channel, "text": text}, send)
         if split and posted.get("ts"):
             slack(token, "chat.postMessage", {"channel": channel, "thread_ts": posted["ts"], "text": link(args.run_url, "Autopilot run")}, send)
         result.update(posted=True, ts=posted.get("ts"), reason=f"no alert for nightly run {run_id} in the channel, posted the report as its own message")
+    elif rel and args.run_url and own_root(messages, about[0], args.repo, args.run_url) and not already_replied(token, channel, thread, marker[0], send, messages):
+        posted = slack(token, "chat.postMessage", {"channel": channel, "thread_ts": thread, "text": link(args.run_url, "Autopilot run")}, send)
+        result.update(posted=True, thread_ts=thread, ts=posted.get("ts"), reason="the thread's first message is this run's report, posted the run's link it was missing")
+    else:
+        post_in_thread(token, channel, args.repo, run_id, run_url, marker, text, send, result, thread=thread, messages=messages)
     record(args.out, args.summary, result)
     return 0
 

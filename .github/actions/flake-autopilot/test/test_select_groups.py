@@ -236,12 +236,13 @@ class SelectTest(unittest.TestCase):
                      "- ~~~\n  `A one` failed\n  ~~~", "2) ```\n   `A one`\n   ```", "- > Fixes `A one`", "- log:\n\n  ```\n  x\n```\n`A one`",
                      "- a\n  - b\n\n    ```\n    `A one`\n\n    ```", "- item\n\ntext\n  ```\n`A one`\n  ```", "- item\n```\n`A one`\n```",
                      "- - -\n  ~~~text\n`A one`\n~~~", " 1.\n   ```\n`A one`\n```", "~~~\n    ~~~\n`A one`\n~~~", "> a quote\n`A one`", "    `A one`",
-                     "<!--\n`A one`\n-->"):
+                     "<!--\n`A one`\n-->", "Adds a step. <!-- `A one` -->", "Adds <!-- a\n`A one`\n-->"):
             got = select(data, [{"number": 42, "url": "https://x/pull/42", "title": "ci", "body": body}], max_groups=3, max_specs=5)
             self.assertEqual(([g["label"] for g in got["selected"]], got["skipped"]), (["feature: a"], []), f"{body!r} is an example, not the PR's own words")
         for body in ("```x``` is inline code.\nFixes `A one`", "```\nlog\n```\nFixes `A one`", "~~~\nlog\n~~~ \nFixes `A one`", "```\nlog\n``` \nFixes `A one`",
                      "- Log:\n\n  ```text\n  runner exited\n\nFixes `A one`", "- a\n  - b\n\n    ```\n    log\n  Fixes `A one`",
-                     "- Log:\n  ```\n  x\n  ```\n- Fixes `A one`", "    ```\nFixes `A one`", "<!--\n```\n-->\nFixes `A one`"):
+                     "- Log:\n  ```\n  x\n  ```\n- Fixes `A one`", "    ```\nFixes `A one`", "<!--\n```\n-->\nFixes `A one`",
+                     "Fixes `A one` <!-- see the run -->", "Adds <!-- a\n\n`A one` -->"):
             got = select(data, [{"number": 42, "url": "https://x/pull/42", "title": "ci", "body": body}], max_groups=3, max_specs=5)
             self.assertEqual(got["skipped"][0]["skipped"], "open PR #42", f"{body!r}: the name is outside the code block")
         fixer = {"number": 42, "url": "https://x/pull/42", "title": "fix", "branch": "flake-fixer/1-b", "author": "vcluster-qa-bot[bot]",

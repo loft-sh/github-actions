@@ -213,10 +213,11 @@ class HelpersTest(unittest.TestCase):
                   "    ~~~text\n~~~\nFixes ENGQA-1\n~~~", "> a quote\nFixes ENGQA-1", "- > a quote\nFixes ENGQA-1", "    Fixes ENGQA-1",
                   "## Log\n    Fixes ENGQA-1", "-\n\n    Fixes ENGQA-1", "<!--\nFixes ENGQA-1\n-->", "> a quote\n> 1.\nFixes ENGQA-1",
                   "Text\n===\n    Fixes ENGQA-1", " text\n-\n     Fixes ENGQA-1", "  1. text\n2. ~~~\n     Fixes ENGQA-1", "<!--\n\n  Fixes ENGQA-1",
-                  "  1.\n    Fixes ENGQA-1")
+                  "  1.\n    Fixes ENGQA-1", "Adds the step. <!-- Fixes ENGQA-1 -->", "Adds the step. <!-- Fixes\nENGQA-1 -->", "Adds <!--\nFixes ENGQA-1\n-->")
         shown = ("    ```\nFixes ENGQA-1", "\t~~~\nFixes ENGQA-1", "<!--\n```\n-->\nFixes ENGQA-1", "> a quote\n\nFixes ENGQA-1",
                  "> a quote\n- Fixes ENGQA-1", "Text\n---\nFixes ENGQA-1", ">     code\nFixes ENGQA-1", "-\n  \n    Fixes ENGQA-1",
-                 "    - > q\nFixes ENGQA-1", "    > q\nFixes ENGQA-1", "-     ~~~\n    Fixes ENGQA-1", "> > q\n-\nFixes ENGQA-1", "<!-- c -->\nFixes ENGQA-1")
+                 "    - > q\nFixes ENGQA-1", "    > q\nFixes ENGQA-1", "-     ~~~\n    Fixes ENGQA-1", "> > q\n-\nFixes ENGQA-1", "<!-- c -->\nFixes ENGQA-1",
+                 "Fixes ENGQA-1 <!-- the ticket -->", "Adds <!-- a\n\nFixes ENGQA-1 -->")
         for body in hidden + shown:
             item = {"number": 45, "html_url": "https://x/pull/45", "title": "ci: an example", "body": body, "pull_request": {"merged_at": "2026-11-26T00:00:00Z"}}
             with reading(github([item], {45: [".github/a.md"]})):
@@ -226,6 +227,10 @@ class HelpersTest(unittest.TestCase):
         with reading(github([ci], {46: [".github/a.md"]})):
             v = verdict_of(result(sp=spec(["passed"] * 4 + ["failed"])), [], ".", "o/r")
         self.assertEqual(v["verdict"], "active", "a CI-only PR whose closing line sits in a fence after a thematic break does not fix the ticket")
+        ci = {"number": 47, "html_url": "https://x/pull/47", "title": "ci: the step", "body": f"Adds a step for `{NAME}`. <!-- Fixes ENGQA-1 -->", "pull_request": {"merged_at": "2026-11-15T12:00:00Z"}}
+        with reading(github([ci], {47: [".github/a.yaml"]})):
+            v = verdict_of(result(sp=spec(["passed"] * 4 + ["failed"])), [], ".", "o/r")
+        self.assertEqual(v["verdict"], "active", "a CI-only PR that names the spec and closes the ticket only inside an HTML comment does not fix it either")
 
     def test_merged_fixes_for_several_specs_finds_a_fix_for_any_of_them(self):
         two = [dict(spec([]), full_name=NAME), dict(spec([]), full_name="Alpha does more", leaf="does more"), dict(spec([]), full_name="Alpha does the thing twice")]

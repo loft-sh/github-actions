@@ -88,6 +88,10 @@ def api(path):
         return PR
     if path == f"repos/{REPO}/actions/runs/42538087111":
         return {"created_at": STARTED}
+    if path == f"repos/{REPO}/actions/runs/46538494498":  # AUTOPILOT_RUN, handed in after the nightly
+        return {"created_at": "2026-11-09T04:00:00Z"}
+    if path == f"repos/{REPO}/actions/runs/46999000001":  # NEXT_RUN, started from the thread later
+        return {"created_at": "2026-11-09T06:00:00Z"}
     raise AssertionError(f"unexpected read {path}")
 
 
@@ -1057,6 +1061,43 @@ class ReportTest(unittest.TestCase):
         _, result = self.run_report(send, env, groups, answers)
         self.assertEqual((result["posted"], send.posts(), result["reason"]), (False, [], "no alert for nightly run 42538087111 in the channel, nothing posted"),
                          "a run on main still needs the nightly's alert")
+
+    def test_a_re_run_after_the_link_reply_failed_posts_only_the_link(self):
+        groups = [{"label": "feature: auto-nodes", "specs": [{"full_name": "A one", "history": ["failed"] + ["passed"] * 13}]}]
+        answers = [("feature: auto-nodes", {"classification": "infra", "action_taken": "none", "root_cause": "The runner lost its network"})]
+        env = {"SLACK_BOT_TOKEN": TOKEN, "SLACK_QA_GROUP": "S0QATEAM"}
+        send = FakeSlack([page([])], post=[{"ok": True, "ts": "1794200100.000100"}, {"ok": False, "error": "fatal_error"}])
+        with self.assertRaises(RuntimeError):
+            self.run_report(send, env, groups, answers, release=RELEASE, run_url=AUTOPILOT_RUN)
+        root, failed = send.posts()
+        self.assertEqual(("thread_ts" in root[1], failed[1]["thread_ts"]), (False, "1794200100.000100"), "the report landed as its own message, the reply with the run's link did not")
+        own = reply(root[1]["text"], "1794200100.000100")  # posted at 04:55, after this autopilot run started at 04:00
+        send = FakeSlack([page([own])], post=[{"ok": True, "ts": "1794200200.000100"}])
+        send.replies = {"ok": True, "messages": [own]}
+        code, result = self.run_report(send, env, groups, answers, release=RELEASE, run_url=AUTOPILOT_RUN)
+        (post,) = send.posts()
+        self.assertEqual((code, result["posted"], result["thread_ts"], result["ts"]), (0, True, "1794200100.000100", "1794200200.000100"))
+        self.assertEqual((post[1]["thread_ts"], post[1]["text"]), ("1794200100.000100", f"<{AUTOPILOT_RUN}|Autopilot run>"), "the re-run posts the missing link, not a second report")
+        self.assertEqual(result["reason"], "the thread's first message is this run's report, posted the run's link it was missing")
+        send = FakeSlack([page([own])])
+        send.replies = {"ok": True, "messages": [own, reply(post[1]["text"], "1794200200.000100")]}
+        _, result = self.run_report(send, env, groups, answers, release=RELEASE, run_url=AUTOPILOT_RUN)
+        self.assertEqual((result["posted"], send.posts()), (False, []), "with the link in place a further re-run posts nothing")
+        send = FakeSlack([page([own])])
+        send.replies = {"ok": True, "messages": [own]}
+        _, result = self.run_report(send, env, groups, answers, release=RELEASE, run_url=NEXT_RUN)
+        (post,) = send.posts()
+        self.assertEqual((result["posted"], post[1]["thread_ts"], post[1]["text"].split("\n")[-1]), (True, "1794200100.000100", f"<{NEXT_RUN}|Autopilot run> · cc {QA}"),
+                         "a run that started after the report was posted, even one that would word it the same, posts its whole report")
+        send = FakeSlack([page([])], post=[{"ok": True, "ts": "1794200300.000100"}, {"ok": False, "error": "fatal_error"}])
+        with self.assertRaises(RuntimeError):
+            self.run_report(send, env, [], [], stop_reason="too-many-failures: 23 specs failed, limit 8", release=RELEASE, run_url=AUTOPILOT_RUN)
+        stopped = reply(send.posts()[0][1]["text"], "1794200300.000100")
+        send = FakeSlack([page([stopped])], post=[{"ok": True, "ts": "1794200400.000100"}])
+        send.replies = {"ok": True, "messages": [stopped]}
+        _, result = self.run_report(send, env, [], [], stop_reason="too-many-failures: 23 specs failed, limit 8", release=RELEASE, run_url=AUTOPILOT_RUN)
+        (post,) = send.posts()
+        self.assertEqual((result["posted"], post[1]["thread_ts"], post[1]["text"]), (True, "1794200300.000100", f"<{AUTOPILOT_RUN}|Autopilot run>"), "a stop note is completed the same way")
 
     def test_a_release_run_with_an_alert_replies_in_its_thread_and_a_stopped_one_says_so(self):
         groups = [{"label": "feature: auto-nodes", "specs": [1]}]

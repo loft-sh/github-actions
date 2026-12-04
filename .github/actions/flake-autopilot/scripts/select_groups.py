@@ -110,13 +110,15 @@ LIST_MARKER = re.compile(r"([-*+]|(\d{1,9})[.)])(?: +|$)")
 BREAK = re.compile(r"([-*_])(?:[ \t]*\1){2,}[ \t]*$")
 HEADING = re.compile(r"#{1,6}(?:[ \t]|$)")
 UNDERLINE = re.compile(r"(?:=+|-+)[ \t]*$")
+INLINE_COMMENT = re.compile(r"<!--(?:(?!\n[ \t]*\n).)*?-->", re.S)  # a comment inside a paragraph, however many lines it runs on
 
 
 def own_words(text):
     """The text as GitHub shows it, without quotes (`> ...` and the lines a quoted paragraph runs on to), fenced or
     indented code blocks and HTML comments, where an example or a pasted report can name a spec the pull request is not
     about. Lists, thematic breaks, headings and indentation follow GitHub's Markdown rules, so a block ends where GitHub
-    ends it. Raw HTML such as `<details>` is read as plain lines."""
+    ends it. Raw HTML such as `<details>` is read as plain lines. A comment after visible text, `done <!-- Fixes X -->`,
+    goes too, also when it runs on to the next lines of its paragraph; one that never closes in its paragraph is text."""
     kept, fence, inside, items, para, quoted, empty, comment = [], "", 0, [], False, False, None, False
     for line in (text or "").replace("\r\n", "\n").split("\n"):
         flat = line.expandtabs(4)
@@ -171,7 +173,7 @@ def own_words(text):
         elif near or not rest:
             kept.append(line)
             para = bool(rest) and not (rule or heading)
-    return "\n".join(kept)
+    return INLINE_COMMENT.sub(" ", "\n".join(kept))
 
 
 def fixer_pr(pr):
