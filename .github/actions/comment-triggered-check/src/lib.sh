@@ -299,6 +299,24 @@ filter_is_balanced() {
   (( depth == 0 ))
 }
 
+# filter_parse_error <string> — false, with FILTER_PARSE_ERROR set to Ginkgo's
+# reason, when the checker in LABELFILTER_BIN rejects the filter (exit 3). Any
+# other failure only warns, so a broken checker cannot refuse every command.
+# shellcheck disable=SC2034 # FILTER_PARSE_ERROR is an output for start.sh and tests.
+filter_parse_error() {
+  local output status=0
+  FILTER_PARSE_ERROR=""
+  if [[ -z "${LABELFILTER_BIN:-}" ]]; then
+    return 0
+  fi
+  output="$("$LABELFILTER_BIN" "${1-}" 2>&1)" || status=$?
+  case "$status" in
+    0) return 0 ;;
+    3) FILTER_PARSE_ERROR="$output"; return 1 ;;
+    *) echo "::warning::the label filter checker failed with exit ${status}: ${output}"; return 0 ;;
+  esac
+}
+
 # normalize_filter <string> — collapse internal whitespace runs to one space and
 # trim. A Ginkgo label filter is whitespace-insensitive, so this makes the
 # concurrency key and the check name stable across "a && b" and "a &&  b".
@@ -521,7 +539,18 @@ refusal_details() {
       ;;
     malformed-filter)
       REFUSAL_TITLE="\`malformed-filter\`"
-      REFUSAL_GUIDANCE="The filter has unbalanced parentheses."
+      # Ginkgo's reason echoes what the commenter typed, so it stays in the run log.
+      case "${FILTER_REFUSAL:-}" in
+        syntax)
+          REFUSAL_GUIDANCE="Ginkgo cannot parse the filter. The run log has Ginkgo's reason. A label that contains \`:\` is a key-value label and needs a set operation, for example \`${command_word} feature: containsAny snapshots\`. Do not quote the filter."
+          ;;
+        unclosed-regex)
+          REFUSAL_GUIDANCE="The filter does not parse inside parentheses, which usually means a regular expression is not closed. Close it with \`/\`, for example \`${command_word} /snapshots/\`."
+          ;;
+        *)
+          REFUSAL_GUIDANCE="The filter has unbalanced parentheses."
+          ;;
+      esac
       ;;
     not-a-pull-request)
       REFUSAL_TITLE="\`not-a-pull-request\`"

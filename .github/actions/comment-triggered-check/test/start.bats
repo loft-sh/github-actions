@@ -642,6 +642,62 @@ created() { calls_matching "POST"; }
   [ "$(call_count)" -eq 0 ]
 }
 
+# checker "<exit per call>" <stdout> — a stand-in for the Go label filter checker.
+# Call n exits with the nth code; CHECKER_CALLS records each filter it got.
+checker() {
+  export INPUT_LABELFILTER_BIN="$BATS_TEST_TMPDIR/labelfilter"
+  export CHECKER_EXITS="$1" CHECKER_OUT="$2" CHECKER_CALLS="$BATS_TEST_TMPDIR/checker-calls"
+  cat > "$INPUT_LABELFILTER_BIN" <<'STUB'
+#!/usr/bin/env bash
+read -ra exits <<< "$CHECKER_EXITS"
+n=0; [[ -f "$CHECKER_CALLS" ]] && n=$(wc -l < "$CHECKER_CALLS")
+printf '%s\n' "$1" >> "$CHECKER_CALLS"
+printf '%s' "$CHECKER_OUT"
+exit "${exits[n]:-0}"
+STUB
+  chmod +x "$INPUT_LABELFILTER_BIN"
+}
+
+@test "a filter Ginkgo cannot parse is refused before any API call" {
+  export INPUT_COMMENT_BODY='/test-e2e "managementv1: audit"'
+  checker "3" "Invalid set operation 'audit\"'."
+  run bash "$SCRIPT"
+  [ "$(kv reason)" = "malformed-filter" ]
+  [ "$(kv should-run)" = "false" ]
+  [ "$(kv matched)" = "true" ]
+  [[ "$(kv reason-guidance)" == "Ginkgo cannot parse the filter. The run log has Ginkgo's reason."* ]]
+  [[ "$output" == *"Invalid set operation 'audit\"'."* ]]
+  [ "$(call_count)" -eq 0 ]
+}
+
+@test "a filter that parses bare but not wrapped is refused with the regex hint" {
+  export INPUT_COMMENT_BODY='/test-e2e sync || /snapshots'
+  checker "0 3" "Mismatched '(' - could not find matching ')'."
+  run bash "$SCRIPT"
+  [ "$(cat "$CHECKER_CALLS")" = $'sync || /snapshots\n(sync || /snapshots)' ]
+  [ "$(kv reason)" = "malformed-filter" ]
+  [[ "$(kv reason-guidance)" == "The filter does not parse inside parentheses"* ]]
+  [ "$(call_count)" -eq 0 ]
+}
+
+@test "a filter Ginkgo accepts in both forms goes on to open a check-run" {
+  export INPUT_COMMENT_BODY='/test-e2e managementv1: containsAny audit'
+  checker "0 0" ""
+  run bash "$SCRIPT"
+  [ "$(cat "$CHECKER_CALLS")" = $'managementv1: containsAny audit\n(managementv1: containsAny audit)' ]
+  [ "$(kv reason)" != "malformed-filter" ]
+  [ "$(kv filter)" = "managementv1: containsAny audit" ]
+  [ "$(call_count)" -gt 0 ]
+}
+
+@test "a checker that cannot start does not refuse a valid filter" {
+  export INPUT_COMMENT_BODY='/test-e2e snapshots'
+  checker "1 1" "This program can only be run on AMD64 processors with v4 microarchitecture support."
+  run bash "$SCRIPT"
+  [ "$(kv reason)" != "malformed-filter" ]
+  [ "$(call_count)" -gt 0 ]
+}
+
 @test "a comment outside a pull request is reported before any API call" {
   export INPUT_PR_NUMBER=""
   run bash "$SCRIPT"

@@ -437,7 +437,7 @@ jobs:
       key: ${{ steps.cmd.outputs.concurrency-key }}
       check-run-id: ${{ steps.cmd.outputs.check-run-id }}
     steps:
-      - uses: loft-sh/github-actions/.github/actions/comment-triggered-check@comment-triggered-check/v1
+      - uses: loft-sh/github-actions/.github/actions/comment-triggered-check@comment-triggered-check/v2
         id: cmd
         with:
           mode: start
@@ -470,7 +470,7 @@ jobs:
     if: always() && needs.prepare.outputs.check-run-id != ''
     runs-on: ubuntu-latest
     steps:
-      - uses: loft-sh/github-actions/.github/actions/comment-triggered-check@comment-triggered-check/v1
+      - uses: loft-sh/github-actions/.github/actions/comment-triggered-check@comment-triggered-check/v2
         with:
           mode: finish
           check-run-id: ${{ needs.prepare.outputs.check-run-id }}
@@ -538,3 +538,23 @@ for a comment.
 the filter and append guards, `(<filter>) && !x`; an unmatched `)` ends that
 wrapper, and since Ginkgo binds `&&` tighter than `||`, `a) || x` would place
 `x` outside the guard.
+
+`malformed-filter` also means Ginkgo cannot parse the filter, for example a
+key-value label written without a set operation (`feature: snapshots` instead of
+`feature: containsAny snapshots`). Start mode sets up Go and builds a small
+checker from `src/labelfilter`, which calls Ginkgo's own `types.ParseLabelFilter`
+on the bare filter and on the wrapped form `(<filter>)`, because some targets run
+one and some the other. A filter that fails only when wrapped, such as the
+unclosed regex `/snapshots`, gets a hint to close it with `/`. Ginkgo's reason
+quotes what the commenter typed, so it goes to the run log and not into
+`reason-guidance`. A failed Go setup, a failed build or a broken checker only
+logs a warning, so it cannot refuse every command.
+
+The parse check arrived in `v2`, because start mode now downloads Go and the
+checker's modules, which needs network egress. `v1` does not check the parse.
+Setting up Go also changes the rest of the job. It puts the checker's Go
+version and `~/go/bin` first on `PATH` and writes `GOTOOLCHAIN=local` to
+`GITHUB_ENV`, even when the setup fails. A later step that needs a newer Go
+then fails with `go.mod requires go >= ...`. Run start mode in its own job, or
+set up your Go version after start mode and set `GOTOOLCHAIN` yourself. The
+build has a 120-second limit, so a stalled module proxy cannot hang the job.

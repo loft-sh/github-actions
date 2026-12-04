@@ -464,7 +464,7 @@ jobs:
       check-run-id: ${{ steps.cmd.outputs.check-run-id }}
     steps:
       - id: cmd
-        uses: loft-sh/github-actions/.github/actions/comment-triggered-check@comment-triggered-check/v1
+        uses: loft-sh/github-actions/.github/actions/comment-triggered-check@comment-triggered-check/v2
         with:
           mode: start
           comment-body: ${{ github.event.comment.body }}
@@ -496,7 +496,7 @@ jobs:
     if: always() && needs.prepare.outputs.check-run-id != ''
     runs-on: ubuntu-22.04
     steps:
-      - uses: loft-sh/github-actions/.github/actions/comment-triggered-check@comment-triggered-check/v1
+      - uses: loft-sh/github-actions/.github/actions/comment-triggered-check@comment-triggered-check/v2
         with:
           mode: finish
           check-run-id: ${{ needs.prepare.outputs.check-run-id }}
