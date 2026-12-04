@@ -182,26 +182,32 @@ def qa_owned(files, patterns):
             and any(matches(parts, pattern.split("/")) for pattern in patterns)]
 
 
+def full_pr_files(repo, number, token, same):
+    """Every file of a PR from the paginated list, for a compare at its cap. The list answers
+    for the PR's current head, so it counts only while `same(pr)` holds before and after."""
+    def pull():
+        return gh_api([f"repos/{repo}/pulls/{number}"], token) if number is not None else {}
+    pr = pull()
+    if not same(pr):
+        raise GateError(f"compare lists {COMPARE_FILE_CAP} files and the PR has moved on; the list may be cut")
+    pages = gh_api([f"repos/{repo}/pulls/{number}/files?per_page=100", "--paginate", "--slurp"], token)
+    files = [f for page in pages for f in page]
+    # The PR files list stops at 3000 and a commit during pagination mixes two heads.
+    if len(files) != pr.get("changed_files") or len(files) >= PR_FILES_CAP or not same(pull()):
+        raise GateError(f"the PR files list is cut ({len(files)} of {pr.get('changed_files')}) or the PR moved on")
+    return files
+
+
 def changed_files(repo, base_sha, head_sha, token, number=None):
     """The files between the event's own base and head. The PR files endpoint would answer
     for the PR's current head, which a queued or rerun job must not grade the event SHA by;
     it is the fallback when the compare hits its cap, and only while the PR still sits on
     the event's own head and base, so it lists the same diff."""
     files = gh_api([f"repos/{repo}/compare/{base_sha}...{head_sha}"], token).get("files") or []
-    if len(files) < COMPARE_FILE_CAP:
-        return [f.get("filename", "") for f in files]
-    def same_shas():
-        pr = gh_api([f"repos/{repo}/pulls/{number}"], token) if number is not None else {}
-        return ((pr.get("head") or {}).get("sha"), (pr.get("base") or {}).get("sha")) == (head_sha, base_sha), pr
-    same, pr = same_shas()
-    if not same:
-        raise GateError(f"compare lists {COMPARE_FILE_CAP} files and the PR has moved on; the list may be cut")
-    pages = gh_api([f"repos/{repo}/pulls/{number}/files?per_page=100", "--paginate", "--slurp"], token)
-    names = [f.get("filename", "") for page in pages for f in page]
-    # The PR files list stops at 3000 and a commit during pagination mixes two heads.
-    if len(names) != pr.get("changed_files") or len(names) >= PR_FILES_CAP or not same_shas()[0]:
-        raise GateError(f"the PR files list is cut ({len(names)} of {pr.get('changed_files')}) or the PR moved on")
-    return names
+    if len(files) >= COMPARE_FILE_CAP:
+        files = full_pr_files(repo, number, token, lambda pr: (
+            (pr.get("head") or {}).get("sha"), (pr.get("base") or {}).get("sha")) == (head_sha, base_sha))
+    return [f.get("filename", "") for f in files]
 
 
 def kind(run):
@@ -316,7 +322,7 @@ def decide_scope(event, repo, token, qa_paths, check_name, test_check="qa-test-r
             if test_check in names:
                 # The test run waits for an e2e run, not for the panel: say which specs, or pass when there are none.
                 try:
-                    waits = test_run_pending(added_specs(pr_diff(repo, base_ref, head, token)), head,
+                    waits = test_run_pending(added_specs(pr_diff(repo, base_ref, head, token, pr.get("number"))), head,
                                              pr.get("number"), test_check)["check"]
                 except GateError:
                     waits = {"name": test_check, "head_sha": head, "conclusion": "action_required",
@@ -546,7 +552,7 @@ def collect_review(event, repo, token, panel_login, check_name, test_check="qa-t
         decision["reconcile"] = test_check
         return decision
     try:
-        added = added_specs(pr_diff(repo, decision["base_ref"], head, token))
+        added = added_specs(pr_diff(repo, decision["base_ref"], head, token, pr_number))
         opener = test_run_pending(added, head, pr_number, test_check)
     except GateError as error:
         opener = ask_person(test_check, head, pr_number,
@@ -923,12 +929,28 @@ def download_report(repo, artifact, dest, token):
         raise GateError(f"artifact {artifact['id']} is no zip: {error}") from error
 
 
-def pr_diff(repo, base_ref, head_sha, token):
+def pr_diff(repo, base_ref, head_sha, token, number=None):
     """The diff of the commits an e2e run tested: the PR base compared with the run's head
-    (three dots, so from the merge base), in the `+++ b/<path>` shape added_specs reads."""
-    files = gh_api([f"repos/{repo}/compare/{base_ref}...{head_sha}"], token).get("files") or []
+    (three dots, so from the merge base), in the `+++ b/<path>` shape added_specs reads.
+    A compare at its cap falls back to the PR files list, and only while the PR sits on that
+    head and its base commit gives the compare's merge base."""
+    compare = gh_api([f"repos/{repo}/compare/{base_ref}...{head_sha}"], token)
+    files = compare.get("files") or []
     if len(files) >= COMPARE_FILE_CAP:
-        raise GateError(f"compare lists {COMPARE_FILE_CAP} files; the diff may be cut")
+        merge_base, proven = (compare.get("merge_base_commit") or {}).get("sha"), {}
+        def same(pr):
+            # The PR list is a diff from the merge base of the PR's own base commit: it is the
+            # compare's diff only when both start from the same merge base.
+            base = pr.get("base") or {}
+            if ((pr.get("head") or {}).get("sha"), base.get("ref")) != (head_sha, base_ref) or not merge_base or not base.get("sha"):
+                return False
+            if base["sha"] not in proven:
+                own = gh_api([f"repos/{repo}/compare/{base['sha']}...{head_sha}"], token)
+                proven[base["sha"]] = (own.get("merge_base_commit") or {}).get("sha") == merge_base
+            return proven[base["sha"]]
+        cut, files = files, full_pr_files(repo, number, token, same)
+        if not {f["filename"] for f in cut} <= {f.get("filename") for f in files}:
+            raise GateError("the PR files list lacks files the compare lists; they are not the same diff")
     for f in files:
         path = f["filename"]
         if (path.endswith(".go") and "/e2e" in f"/{path}" and f.get("additions", 1) > 0 and not f.get("patch")
@@ -978,7 +1000,7 @@ def collect_ci(event, repo, token, test_check="qa-test-run", trees=None, workflo
     def graded_against(decision):
         return {**decision, "base_ref": base_ref}
     try:
-        added = added_specs(pr_diff(repo, base_ref, head, token))
+        added = added_specs(pr_diff(repo, base_ref, head, token, pr_number))
     except GateError as error:
         return graded_against(ask_person(test_check, head, pr_number,
                                          "QA test run: cannot identify new specs, a person checks them",

@@ -204,8 +204,11 @@ specs of the tree it uploaded a report for and records every tree's result in th
 check-run; the check stays `action_required` ("waiting for <artifact>") until every
 tree that gained specs has reported, then turns success or failure. A run that
 uploaded no report (a build failure) keeps the other trees' recorded results and asks
-a person only for a tree with new specs that still has none. A compare the API may
-have cut (300 files) gets `action_required`: re-run `/test-e2e` or a lead overrides.
+a person only for a tree with new specs that still has none. A compare at its cap
+(300 files) falls back to the PR's paginated file list while the PR still sits on the
+graded head and its base commit gives the same merge base as the compare. A list that is
+cut too (3000 files), a list the gate cannot tie to the compare, or a PR that moved on, gets
+`action_required`: re-run `/test-e2e` or a lead overrides.
 
 Assigning the author (on `needs_human`) and requesting the QA team's review (on
 `/qa-review human`) are best effort: when the token cannot do it, the job logs a
