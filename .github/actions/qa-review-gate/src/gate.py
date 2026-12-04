@@ -29,7 +29,8 @@ Event shapes, all read from GITHUB_EVENT_PATH:
   reviewed on main; a flake-fixer PR (`vcluster-qa-bot[bot]`, `flake-fixer/`) ran the QA review
   itself. On the head the bot opened the PR with, both check-runs complete as success at once,
   so the repo's auto-approve workflow can approve it. Any later head, whoever pushed it, gets no
-  free pass: it has no check-run until the panel reviews it and the e2e run reports. (A bot
+  free pass: the gate grades it like a PR a person opened. A diff with no QA-owned path passes
+  both checks; a diff with one gets the checks that wait for the panel and the e2e run. (A bot
   backport keeps the original author on its commits, so authorship cannot tell a bot push from
   a person's.)
 
@@ -343,10 +344,9 @@ def decide_bot(event, bots, check_name, test_check="qa-test-run", passed_before=
     pusher = (event.get("sender") or {}).get("login", "")
     action = event.get("action")
     if action not in ("opened", "synchronize") or pusher != login:
-        return {"skip": "only a head the bot pushed passes; the panel reviews this head", "final": True}
+        return {"skip": "only a head the bot pushed takes the bot pass; the QA-scope check grades this head"}
     if action == "synchronize" and not passed_before(event.get("before") or ""):
-        return {"skip": "the bot built on a head the gate had not passed; the panel reviews this head",
-                "final": True}
+        return {"skip": "the bot built on a head the gate had not passed; the QA-scope check grades this head"}
     return {"checks": bot_checks(pr, login, bots[login], check_name, test_check), "request_qa_review": False,
             "pr_number": pr.get("number")}
 
@@ -354,9 +354,10 @@ def decide_bot(event, bots, check_name, test_check="qa-test-run", passed_before=
 def decide_pull_request(event, repo, token, bots, qa_paths, check_name, test_check="qa-test-run",
                         passed_before=lambda sha: False):
     """A pull_request event: the trusted-bot pass first, then the QA-scope pass for any other
-    PR. A trusted bot PR whose exemption was declined goes to review whatever it touches."""
+    PR. A trusted bot PR whose exemption was declined is graded like any other PR, so its head
+    never stays without a check."""
     decision = decide_bot(event, bots, check_name, test_check, passed_before=passed_before)
-    if "skip" not in decision or decision.get("final"):
+    if "skip" not in decision:
         return decision
     print(f"::notice::qa-review-gate: {decision['skip']}")
     pr = event.get("pull_request") or {}
@@ -431,13 +432,13 @@ def sweep(repo, token, check_name, test_check, caller_workflow):
     return len(dispatched)
 
 
-def sweep_one(repo, token, number, queued_sha, bots, qa_paths, check_name, test_check, qa_team, run_url,
+def sweep_one(repo, token, number, queued_sha, qa_paths, check_name, test_check, qa_team, run_url,
               panel_login):
     """One PR of the sweep, run under the queue of `queued_sha` (the head the `tested` job
     resolved): the QA-scope pass it would have got on `opened`, creating only what is missing
     (a retry after a partial write completes it). A PR that moved to another head since is
     graded by that head's own event; a PR that touches a QA-owned path gets the checks that
-    wait for the panel; a trusted bot PR on a later head is left to a person, with a warning."""
+    wait for the panel. A trusted bot PR is graded the same way."""
     pr = gh_api([f"repos/{repo}/pulls/{number}"], token)
     head = (pr.get("head") or {}).get("sha", "")
     if head != queued_sha:
@@ -456,13 +457,9 @@ def sweep_one(repo, token, number, queued_sha, bots, qa_paths, check_name, test_
     if not missing:
         print(f"qa-review-gate: #{number} {head[:7]} has both checks")
         return False
-    reason = None
-    if bot_pr(pr, bots):
-        reason = "a trusted bot PR on a later head; a person reviews it"
-    else:
-        event = {"action": "opened", "pull_request": pr, "sender": pr.get("user") or {}}
-        decision = decide_scope(event, repo, token, qa_paths, check_name, test_check)
-        reason = decision.get("skip")
+    event = {"action": "opened", "pull_request": pr, "sender": pr.get("user") or {}}
+    decision = decide_scope(event, repo, token, qa_paths, check_name, test_check)
+    reason = decision.get("skip")
     if reason:
         print(f"::warning::qa-review-gate: #{number} {head[:7]} still lacks {', '.join(missing)} ({reason}); "
               "needs /vcluster-review from a person or /qa-review override before the ruleset is enabled")
@@ -1385,7 +1382,6 @@ def main():
         number = os.environ.get("INPUT_PR_NUMBER", "").strip()
         if number:
             sweep_one(repo, token, int(number), os.environ.get("INPUT_QUEUED_SHA", "").strip(),
-                      parse_bots(os.environ.get("INPUT_BOT_PRS", DEFAULT_BOTS)),
                       parse_paths(os.environ.get("INPUT_QA_PATHS", DEFAULT_QA_PATHS)), check_name, test_check,
                       os.environ.get("INPUT_QA_TEAM", ""), os.environ.get("INPUT_RUN_URL", ""), panel_login)
         else:

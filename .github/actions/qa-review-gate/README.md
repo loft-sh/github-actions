@@ -88,9 +88,12 @@ the head the job queued for: a head that moved on is graded by its own event. A 
 is published only while the PR still targets the graded base, and the job checks the base
 once more after writing, so a retarget that overtakes a queued `opened` job cannot leave a
 pass on a head that is now in scope. A trusted bot PR whose exemption was declined (a head
-the bot did not push, or a bot push on a head the gate had not passed) never takes this
-pass: it goes to review whatever it touches. The panel never runs on such a PR, so without
-this a required check would block Renovate, version bumps and every code-only change. A PR
+the bot did not push, or a bot push on a head the gate had not passed) is graded the same
+way as a PR a person opened: it passes when it touches no QA-owned path, and gets the
+waiting checks when it does. A person's conflict fix on a dependency backport then needs no
+override, and no such head stays without a check. The panel never runs on a PR outside the
+QA-owned paths, so without this pass a required check would block Renovate, version bumps
+and every code-only change. A PR
 that does touch one of those paths gets the waiting checks above from this step: the panel's
 verdict and the e2e report grade it. Once the gate has posted an out-of-scope pass for the
 current base, a manual `/vcluster-review` leaves that pass in place and the verdict stays
@@ -103,8 +106,7 @@ such PR, with that PR's number as `pr-number`. Each of those runs queues on the 
 like every other writer and gives the PR the same QA-scope pass it would have got on
 `opened`, creating only the missing check (a retry after a partial write completes the
 pair). A PR that touches a QA-owned path gets the checks that wait for the panel (below).
-A run whose PR is a trusted bot PR on a later head ends with a warning: that PR needs
-`/vcluster-review` from a person or `/qa-review override`. A per-PR run grades only while the PR still sits on the head
+A trusted bot PR is graded the same way. A per-PR run grades only while the PR still sits on the head
 it queued for (`queued-sha`); a PR that moved on is left to that head's own event. In the
 reusable workflow the listing is its own job, the one job with `actions: write`; the gate
 job keeps `actions: read` on every event.

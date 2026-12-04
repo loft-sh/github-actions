@@ -13,7 +13,7 @@ description: |
   `pull_request` events and completes both check-runs as success on a head a trusted
   bot pushed to its own PR (an automated backport, a flake-fixer PR) and on any PR
   that touches no QA-owned path (the panel never runs there); a trusted bot PR whose
-  exemption was declined goes to review whatever it touches. `sweep` mode
+  exemption was declined is graded by its paths like any other PR. `sweep` mode
   (workflow_dispatch) gives every open PR whose head has no check yet the same QA-scope
   pass, for the PRs already open when the ruleset goes live.
 author: "vCluster Labs"
