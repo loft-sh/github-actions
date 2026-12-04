@@ -138,10 +138,12 @@ def eligible(pr, repo, sha, authors, skip_labels):
 def bot_pass(runs):
     """Leave the head for a person unless the QA review gate gave it the bot pass.
     The gate gives that pass only to a head the bot itself made; a head a person added to
-    the backport gets a scope pass, a verdict or an override instead. A repo without the
-    gate has no such run, and nothing changes there."""
+    the backport gets a scope pass, a verdict or an override instead."""
     own = [c for c in runs if c["name"] == QA_REVIEW and c["app"]["id"] == GITHUB_ACTIONS_APP]
-    if own and (max(own, key=lambda c: c["id"]).get("external_id") or "").partition("^")[0] != BOT_PASS:
+    if not own:
+        print("::warning::No qa-review check found for this head; add the qa-review gate to the repository.")
+        raise Skip("missing QA review gate check; a person approves it")
+    if (max(own, key=lambda c: c["id"]).get("external_id") or "").partition("^")[0] != BOT_PASS:
         raise Skip("the QA review gate did not give this head the bot pass; a person approves it")
 
 
@@ -150,8 +152,8 @@ def gate(api, repo, pr):
         raise Skip("mergeability is unknown or conflicted; rerun after resolving")
     requirements = required_checks(api, repo, pr["base"]["ref"])
     runs, statuses = check_signals(api, repo, pr["head"]["sha"])
-    green(requirements, runs, statuses)
     bot_pass(runs)
+    green(requirements, runs, statuses)
     # GitHub prefers test-merge results when they exist. Never fall back to a
     # green head if the current test merge has published non-green checks.
     merge_sha = pr.get("merge_commit_sha")
