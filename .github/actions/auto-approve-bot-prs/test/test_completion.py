@@ -144,6 +144,8 @@ class CompletionTests(unittest.TestCase):
 
     def test_missing_qa_gate_warns_with_remedy(self):
         self.api.runs = [check()]
+        self.api.rules = [{"type": "required_status_checks", "parameters": {
+            "required_status_checks": [{"context": "qa-review", "integration_id": 15368}]}}]
         with patch("builtins.print") as printer:
             self.evaluate()
         self.assertEqual(self.api.writes, [])

@@ -152,8 +152,8 @@ def gate(api, repo, pr):
         raise Skip("mergeability is unknown or conflicted; rerun after resolving")
     requirements = required_checks(api, repo, pr["base"]["ref"])
     runs, statuses = check_signals(api, repo, pr["head"]["sha"])
-    green(requirements, runs, statuses)
     bot_pass(runs)
+    green(requirements, runs, statuses)
     # GitHub prefers test-merge results when they exist. Never fall back to a
     # green head if the current test merge has published non-green checks.
     merge_sha = pr.get("merge_commit_sha")
