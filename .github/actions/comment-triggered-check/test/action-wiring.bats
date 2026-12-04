@@ -66,7 +66,7 @@ START="$BATS_TEST_DIRNAME/../src/start.sh"
 
 @test "start builds the label filter checker and passes it to start.sh" {
   grep -Fq 'go-version-file: ${{ github.action_path }}/src/labelfilter/go.mod' "$ACTION"
-  grep -Fq 'rm -f "$RUNNER_TEMP/labelfilter" && go build -C "${{ github.action_path }}/src/labelfilter" -o "$RUNNER_TEMP/labelfilter" .' "$ACTION"
+  grep -Fq 'rm -f "$RUNNER_TEMP/labelfilter" && timeout 120 go build -C "${{ github.action_path }}/src/labelfilter" -o "$RUNNER_TEMP/labelfilter" .' "$ACTION"
   grep -Fq 'INPUT_LABELFILTER_BIN: ${{ runner.temp }}/labelfilter' "$ACTION"
   grep -Fq 'LABELFILTER_BIN="${INPUT_LABELFILTER_BIN:-}"' "$START"
 }

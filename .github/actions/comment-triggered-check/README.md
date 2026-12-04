@@ -552,5 +552,9 @@ logs a warning, so it cannot refuse every command.
 
 The parse check arrived in `v2`, because start mode now downloads Go and the
 checker's modules, which needs network egress. `v1` does not check the parse.
-Setting up Go also puts it on the job's `PATH`. That is a side effect, not part
-of the contract, so later steps must not rely on it.
+Setting up Go also changes the rest of the job. It puts the checker's Go
+version and `~/go/bin` first on `PATH` and writes `GOTOOLCHAIN=local` to
+`GITHUB_ENV`, even when the setup fails. A later step that needs a newer Go
+then fails with `go.mod requires go >= ...`. Run start mode in its own job, or
+set up your Go version after start mode and set `GOTOOLCHAIN` yourself. The
+build has a 120-second limit, so a stalled module proxy cannot hang the job.
