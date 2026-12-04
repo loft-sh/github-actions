@@ -18,7 +18,6 @@ import urllib.request
 from datetime import datetime, timezone
 
 from agent_result import TICKET_URL, pr_url_pattern, unsure_of
-from collect_nightly import FAIL_STATES
 from release_line import ReleaseLine
 from rerun_specs import gh_api
 
@@ -126,8 +125,8 @@ def find_alert(token, channel, run_url, oldest, send=http):
 
 
 def thread_messages(token, channel, thread, send=http, parent=False):
-    """The replies in the alert's thread, the alert itself left out unless `parent` asks for it."""
-    page = slack(token, "conversations.replies", {"channel": channel, "ts": thread, "limit": PAGE_SIZE}, send)
+    """The replies in the alert's thread, the alert itself left out unless `parent` asks for it, with their metadata."""
+    page = slack(token, "conversations.replies", {"channel": channel, "ts": thread, "limit": PAGE_SIZE, "include_all_metadata": "true"}, send)
     return page.get("messages", [])[0 if parent else 1:]
 
 
@@ -383,8 +382,8 @@ def followup_text(mode, label, pr_url, verify, group):
     return needs_person_text(label, pr_url, why, group, verify.get("person_next") or "", verify.get("comment_url") or "")
 
 
-def stopped_text(run_id, reason, run_url, nightly_url="", rel=None):
-    return f"⏭️ *Flake fixer* skipped {run_name(run_id, nightly_url, rel)}: {slack_escape(reason)}. {link(run_url, 'Autopilot run')}"
+def stopped_text(run_id, reason, run_url, nightly_url="", rel=None, with_link=True):
+    return f"⏭️ *Flake fixer* skipped {run_name(run_id, nightly_url, rel)}: {slack_escape(reason)}." + (f" {link(run_url, 'Autopilot run')}" if with_link else "")
 
 
 def day(iso):
@@ -408,20 +407,7 @@ def recurrence(group):
     return f"failed {fails} of the last {nights} nights" if fails and nights else ""
 
 
-def on_main(group):
-    """How the group's spec that failed most did in main's nightlies before a release run, whose own slot is the
-    first of its history; '' when the group has no history."""
-    best = None
-    for s in (group or {}).get("specs") or []:
-        history = (s.get("history") or [])[1:] if isinstance(s, dict) else []
-        mine = (sum(1 for st in history if st in FAIL_STATES), history.count("passed"), len(history))
-        best = max(best, mine) if best else mine
-    fails, passes, nights = best or (0, 0, 0)
-    if fails:
-        return f"failed {fails} of the last {nights} nights on main"
-    if passes:
-        return f"no failure in the last {nights} nights on main"
-    return f"not in main's last {nights} nightlies" if nights else ""
+LOOKUP_FAILED = "the ticket lookup failed, check Linear by hand"
 
 
 def tracked(group, known):
@@ -444,29 +430,15 @@ def tracked(group, known):
             return "", f"an earlier fix, PR #{flags['declined_fix']}, was declined"
         if flags.get("merged_fix"):
             return "", f"an earlier fix, PR #{flags['merged_fix']}, was merged"
-    return "", "the ticket lookup failed, check Linear by hand" if any(flags.get("linear_failed") for _, flags in entries) else ""
+    return "", LOOKUP_FAILED if any(flags.get("linear_failed") for _, flags in entries) else ""
 
 
-EARLIER_FIX = re.compile(r"an earlier fix, PR #(\d+), was merged")
-EARLIER_STATE = {"in-run": " and is in this run's commit", "after-run": " and reached {branch} after this run's commit",
-                 "backport-open": ", its backport to {branch} is still open", "needs-backport": " and is not in {branch}"}
-
-
-def context_tail(group, known, line="", rel=None, nights=True):
-    """What the reader should know next to the verdict. In a release run the bot's older merged fix for the spec is
-    context only, with what the release branch has of it: it was matched by the spec's name, not by this failure.
-    `nights` False leaves out how the spec did in the nightlies, which differs between specs that share a line."""
+def context_tail(group, known, line=""):
+    """What the reader should know next to the verdict: how often the group failed lately and what already exists for it."""
     issue, phrase = tracked(group, known)
     if issue and re.search(re.escape(issue) + r"(?!\d)", line):  # the verdict already links that ticket, not one it is a prefix of
         phrase = ""
-    earlier = EARLIER_FIX.fullmatch(phrase) if rel else None
-    if earlier and re.search(rf"PR #{earlier.group(1)}(?!\d)", line):  # the fixer named that fix itself, the verdict has its state
-        phrase = ""
-    elif earlier:
-        state = EARLIER_STATE.get(rel.fix_state(("pr", earlier.group(1)))["state"], "")
-        phrase = f"an earlier fix for this test, PR #{earlier.group(1)}, was merged" + state.format(branch=f"`{slack_escape(rel.branch)}`")
-    history = (on_main(group) if rel else recurrence(group)) if nights else ""
-    return "".join(f" · {p}" for p in (history, phrase) if p)
+    return "".join(f" · {p}" for p in (recurrence(group), phrase) if p)
 
 
 def release_fix(ref, repo, rel):
@@ -485,65 +457,49 @@ def release_fix(ref, repo, rel):
     }.get(found["state"], f"fixed on main by {fix}, I could not check whether {branch} has it")
 
 
-def shared_verdict(a, repo, rel):
-    """(kind, text) for a release run's spec whose line needs nothing of its own, so specs with the same fix or ticket
-    share one line: a fix in `fixed_by` or an existing issue, with no question, doubt, guard or rejected fix, and not a
-    fix the run's commit already had. None otherwise; that spec keeps its own line with its name, see release_verdict."""
-    if a.get("guard") or a.get("escalated") or a.get("action_taken") != "none" or REJECTED.search(a.get("reason") or "") or doubt(a):
-        return None
-    ref, ticket = fixed_ref(a, repo), a.get("ticket_url") or ""
-    if ref:
-        state, text = release_fix(ref, repo, rel)
-        return None if state == "in-run" else ("quiet" if state == "after-run" else "attention", text)
-    if TICKET_URL.match(ticket):
-        return "quiet", f"already tracked in {link(ticket, ISSUE_ID.search(ticket).group(1))}, nothing new filed"
-    return None
-
-
-def release_verdict(label, a, fact, tags, repo, rel):
-    """The line for a spec of a release run, where the fixer opens and files nothing: what the release line has of
-    the fix it put in `fixed_by`, or its classification with nothing filed. None when the usual line fits (an existing
-    issue, infra). Only `fixed_by` makes a spec fixed: a fix the reason names is shown for QA to check, because prose
-    can name an older pull request for another failure."""
-    cls, who = a.get("classification"), f" for {tags}" if tags else ""
-    rejected = bool(REJECTED.search(a.get("reason") or ""))
+def release_line(answer, teams, repo, rel):
+    """(kind, text): a release run's spec in a few words. Its name, the fixer's reason and what it is not sure about
+    are on the run page, so specs of one feature with the same text share a line, see release_entries."""
+    a = answer.get("result") or {}
+    if not a:
+        return "attention", "no answer, the fixer step failed. Details on the run page"
     if a.get("guard"):
-        return "attention", f"{label} ⚠️ the fixer {slack_escape(a['guard'])} in a triage-only run. Please check that nothing was opened"
+        return "attention", f"⚠️ the fixer {slack_escape(a['guard'])} in a triage-only run. Please check that nothing was opened"
+    ticket, cls = a.get("ticket_url") or "", a.get("classification")
+    key = ISSUE_ID.search(ticket).group(1) if TICKET_URL.match(ticket) else ""
+    tags = team_tags(teams, (a.get("owner_team") or "").upper(), *asked_teams(a.get("reason"), teams), *([key.split("-")[0]] if key else []))
+    rejected = bool(REJECTED.search(a.get("reason") or ""))
     ref = fixed_ref(a, repo) if a.get("action_taken") == "none" and not rejected else None
-    mentioned = None if ref else handled_ref(a.get("reason"), repo, skip_unrelated=False)
-    check = ""
-    if mentioned:
-        kind, value = mentioned
-        named = (link(f"https://github.com/{repo}/pull/{value}", f"PR #{value}") if kind == "pr"
-                 else link(f"https://github.com/{repo}/commit/{value}", f"commit {value[:10]}"))
-        check = f" The reason names {named} as a fix, but `fixed_by` is empty: please check whether it fixes this failure."
+    named = None
     if ref:
-        state, text = release_fix(ref, repo, rel)
-        ask = ""
-        if a.get("escalated"):  # the fixer still has a question only a person can answer
-            question = slack_escape(question_of(a.get("reason") or "")) or "see the run"
-            ask = f" A person is needed{f' ({tags})' if tags else ''}: {sentence(question)}"
-        return "quiet" if state == "after-run" and not ask else "attention", f"{label} {text}. {sentence(fact)}{ask}"
-    if a.get("ticket_url"):
-        return None
-    if cls == "infra":  # the usual infra line reads a fix from the reason, a release line never does
-        return ("attention" if check or a.get("escalated") else "quiet"), f"{label} infra, {sentence(fact)} Nothing filed{'.' + check if check else ''}"
-    if cls in ("bug", "unclear"):
-        what = "product bug, reported here first" if cls == "bug" else "could not decide, flaky or bug"
-        question = slack_escape(asked(a.get("reason")))
-        return "attention", f"{label} {what}, no issue filed{who}. {sentence(fact)}{f' {question}' if question else ''}{check}"
-    if a.get("escalated") or rejected:
-        question = slack_escape(question_of(a.get("reason") or "")) or "see the run"
-        return "attention", f"{label} flaky test, no fix for this failure on main yet, and a person is needed{f' ({tags})' if tags else ''}: {sentence(question)}{check}"
-    return "attention", f"{label} flaky test, no fix for this failure on main yet and none written in a release run. {sentence(fact)}{check}"
+        state, what = release_fix(ref, repo, rel)
+        kind, person = ("quiet" if state == "after-run" else "attention"), state == "in-run"
+    elif key:
+        what, kind, person = f"already tracked in {link(ticket, key)}", "quiet", False
+    else:
+        what = {"bug": "product bug, no issue filed", "unclear": "could not decide, flaky or bug, no issue filed",
+                "infra": "infra, nothing filed"}.get(cls, "flaky test, no fix on main yet")
+        kind, person = ("quiet" if cls == "infra" else "attention"), cls in ("bug", "unclear")
+        named = handled_ref(a.get("reason"), repo, skip_unrelated=False)
+    person = person or bool(a.get("escalated")) or rejected
+    parts = [what + (", nothing new filed" if key and not ref and not person else "")]
+    if named:
+        fix = (link(f"https://github.com/{repo}/pull/{named[1]}", f"PR #{named[1]}") if named[0] == "pr"
+               else link(f"https://github.com/{repo}/commit/{named[1]}", f"commit {named[1][:10]}"))
+        parts.append(f"The reason names {fix} as a fix: please check it")
+    if person:
+        question = slack_escape(asked(a.get("reason"))) if a.get("escalated") else ""
+        parts.append(f"{tags or 'A person'} should look" + (f": {question}" if question else ""))
+    if person or named:
+        parts.append("Details on the run page")
+    return ("attention" if person or named else kind), " ".join(sentence(p) for p in parts).rstrip(".")
 
 
-def group_entry(answer, teams, repo, states=None, group=None, known=None, rel=None):
+def group_entry(answer, teams, repo, states=None, group=None, known=None):
     """The group's verdict line with what the reader should know next to it: how often the spec failed lately, what
-    already tracks it, and what the fixer is not sure about when it said so. A line with a doubt is never `quiet`.
-    `rel` is the release line of a release run, see release_verdict."""
-    kind, text = group_verdict(answer, teams, repo, states, rel)
-    text += context_tail(group, known, text, rel)
+    already tracks it, and what the fixer is not sure about when it said so. A line with a doubt is never `quiet`."""
+    kind, text = group_verdict(answer, teams, repo, states)
+    text += context_tail(group, known, text)
     note = doubt(answer.get("result") or {})
     if not note:
         return kind, text
@@ -551,12 +507,11 @@ def group_entry(answer, teams, repo, states=None, group=None, known=None, rel=No
 
 
 def bullet(entry):
-    """How a line starts: the group's short name, and for a release run's spec that spec on a line of its own above it."""
-    name = f"*{label_of(entry.get('label'))}* →"
-    return f"• `{slack_escape(entry['spec'])}`\n    {name}" if entry.get("spec") else f"• {name}"
+    """How a line starts: the group's short name."""
+    return f"• *{label_of(entry.get('label'))}* →"
 
 
-def group_verdict(answer, teams, repo, states=None, rel=None):
+def group_verdict(answer, teams, repo, states=None):
     """One report line per group and what it means for the reader: `pending` (a PR is being verified, the thread hears
     more), `quiet` (nothing for a person to do) or `attention` (a ticket, a failed step, a rejected fix, an escalation).
     The line: the group, the verdict, what was done, one fact. A PR or ticket URL is used only when it is one of this
@@ -573,9 +528,6 @@ def group_verdict(answer, teams, repo, states=None, rel=None):
     quiet = "attention" if a.get("escalated") else "quiet"
     issue_team = [ISSUE_ID.search(ticket).group(1).split("-")[0]] if ticket_ok else []
     tags = team_tags(teams, (a.get("owner_team") or "").upper(), *asked_teams(a.get("reason"), teams), *issue_team)
-    found = release_verdict(label, a, fact, tags, repo, rel) if rel else None
-    if found:
-        return found
     if action == "pr" and pr_ok:
         state, number = (states or {}).get(pr_ok.group(1)), link(pr, f"PR #{pr_ok.group(1)}")
         ask = ""
@@ -612,8 +564,8 @@ def group_verdict(answer, teams, repo, states=None, rel=None):
     return "attention", f"{label} {cls}, {fact}"
 
 
-def group_line(answer, teams, repo, states=None, group=None, known=None, rel=None):
-    return group_entry(answer, teams, repo, states, group, known, rel)[1]
+def group_line(answer, teams, repo, states=None, group=None, known=None):
+    return group_entry(answer, teams, repo, states, group, known)[1]
 
 
 def run_name(run_id, nightly_url, rel=None):
@@ -625,46 +577,53 @@ def run_name(run_id, nightly_url, rel=None):
     return f"{name} on `{ref}`" + (f" ({branch})" if branch != ref else "")
 
 
-def release_entries(answers, by_key, teams, repo, states, known, rel):
-    """A release run's lines in the selection's order. Specs of one feature with the same fix or ticket and nothing of
-    their own to say share one line with their count, `• *audit-iam* (3 specs): fixed on main by PR #9551, ...`; every
-    other spec keeps its own line with its name and the fixer's reason or question, see group_entry."""
-    rows, counts = [], {}
+def release_context(group, known, text):
+    """An open ticket the lookup found for the spec, or that the lookup failed, so nobody files the same ticket again.
+    The bot's earlier fix for the spec and its nightly history are on the run page."""
+    issue, phrase = tracked(group, known)
+    if issue:
+        return "" if re.search(re.escape(issue) + r"(?!\d)", text) else f" · {phrase}"
+    found = [((known or {}).get("specs") or {}).get(s.get("full_name")) or {} for s in (group or {}).get("specs") or [] if isinstance(s, dict)]
+    return f" · {LOOKUP_FAILED}" if any((k.get("flags") or {}).get("linear_failed") for k in found) else ""
+
+
+def release_entries(answers, groups, skipped, teams, repo, rel, known=None):
+    """A release run's lines in the selection's order, in the shape of a run on main: one per feature and verdict,
+    with how many specs share it, as in `• *audit-iam* (3 specs) → fixed on main by PR #9551, not in release-5.0`."""
+    by_key = {(g.get("label"), g.get("spec")): g for g in groups}
+    found = []
     for a in answers:
-        group = by_key.get((a.get("label"), a.get("spec")))
-        found = shared_verdict(a["result"], repo, rel) if a.get("result") else None
-        if not found:
-            rows.append(("own", group_entry(a, teams, repo, states, group, known, rel)))
-            continue
-        kind, text = found
-        key = (label_of(a.get("label")), kind, f"{text}.{context_tail(group, known, text, rel, nights=False)}")
-        if key not in counts:
-            rows.append(("shared", key))
-        counts[key] = counts.get(key, 0) + 1
-    return [entry if how == "own" else (entry[1], f"• *{entry[0]}* ({counts[entry]} spec{'s' if counts[entry] != 1 else ''}): {entry[2]}")
-            for how, entry in rows]
+        kind, text = release_line(a, teams, repo, rel)
+        found.append((a.get("label"), kind, text + release_context(by_key.get((a.get("label"), a.get("spec"))), known, text)))
+    found += [(g.get("label"), "quiet" if str(g.get("skipped") or "").startswith("open PR #") else "attention", f"skipped, {slack_escape(g.get('skipped'))}")
+              for g in skipped]
+    counts = {}
+    for label, kind, text in found:
+        counts[(label_of(label), kind, text)] = counts.get((label_of(label), kind, text), 0) + 1
+    return [(kind, f"• *{name}*{f' ({n} specs)' if n > 1 else ''} → {text}") for (name, kind, text), n in counts.items()]
 
 
-def report_text(run_id, groups, answers, run_url, qa_group, teams, skipped=(), repo="", states=None, nightly_url="", known=None, rel=None):
+def report_text(run_id, groups, answers, run_url, qa_group, teams, skipped=(), repo="", states=None, nightly_url="", known=None, rel=None, with_link=True):
     specs = sum(len(g.get("specs") or []) + len(g.get("covered") or []) for g in list(groups) + list(skipped))
-    total = len(groups) + len(skipped)
     count = f"{specs} failed spec{'s' if specs != 1 else ''}"
     if rel:
-        lines = [f"🤖 *Flake fixer report* · `{slack_escape(rel.ref)}` {link(nightly_url, f'nightly run {run_id}')} · {count}, triage only", ""]
+        entries = release_entries(answers, groups, skipped, teams, repo, rel, known)
+        title = f"`{slack_escape(rel.ref)}` {link(nightly_url, f'nightly run {run_id}')}, triage only"
     else:
-        lines = [f"🤖 *Flake fixer report* · {run_name(run_id, nightly_url)}", f"{count} in {total} group{'s' if total != 1 else ''}", ""]
-    by_key = {(g.get("label"), g.get("spec")): g for g in groups}
-    entries = (release_entries(answers, by_key, teams, repo, states, known, rel) if rel else
-               [group_entry(a, teams, repo, states, by_key.get((a.get("label"), a.get("spec"))), known) for a in answers])
-    entries += [("quiet" if str(g.get("skipped") or "").startswith("open PR #") else "attention", f"{bullet(g)} skipped, {slack_escape(g.get('skipped'))}")
-                for g in skipped]
+        by_key = {(g.get("label"), g.get("spec")): g for g in groups}
+        entries = [group_entry(a, teams, repo, states, by_key.get((a.get("label"), a.get("spec"))), known) for a in answers]
+        entries += [("quiet" if str(g.get("skipped") or "").startswith("open PR #") else "attention", f"{bullet(g)} skipped, {slack_escape(g.get('skipped'))}")
+                    for g in skipped]
+        title = run_name(run_id, nightly_url)
+    total = len(groups) + len(skipped)
+    lines = [f"🤖 *Flake fixer report* · {title}", f"{count} in {total} group{'s' if total != 1 else ''}", ""]
     kinds = {kind for kind, _ in entries}
     lines += [text for _, text in entries] + [""]
     if "pending" in kinds:
         lines.append("I reply here when a PR is ready for review or needs a person.")
     elif kinds == {"quiet"}:
         lines.append("No action needed.")
-    lines.append(f"{'Spec names and details: ' if rel else ''}{link(run_url, 'Autopilot run')} · cc {tag(qa_group)}")
+    lines.append(f"{link(run_url, 'Autopilot run') + ' · ' if with_link else ''}cc {tag(qa_group)}")
     return "\n".join(lines)
 
 
@@ -716,6 +675,22 @@ def record(out, summary, result):
         with open(summary, "a") as f:
             f.write(f"\nSlack: {line}\n")
     print(line)
+
+
+REPORT_EVENT = "flake_autopilot_report"
+
+
+def report_metadata(run_url):
+    """Slack metadata for a report posted as its own message: the autopilot run that posted it, which no reader sees."""
+    return json.dumps({"event_type": REPORT_EVENT, "event_payload": {"run_url": run_url}})
+
+
+def own_root(messages, run_url):
+    """Whether the thread's first message is this autopilot run's own post, by the run URL in its metadata: an earlier
+    try of this run posted the report as its own message and then failed on the reply with the run's link, which is
+    all that is still missing. A run queued for the same nightly has another URL, so it posts its whole report."""
+    first = (messages[0] if messages else {}).get("metadata") or {}
+    return bool(run_url) and first.get("event_type") == REPORT_EVENT and (first.get("event_payload") or {}).get("run_url") == run_url
 
 
 def post_in_thread(token, channel, repo, run_id, run_url, marker, text, send, result, thread=None, messages=None, headers=False):
@@ -807,8 +782,9 @@ def main(argv=None, send=http, env=None):
         return 0
     # The hand-over or needs-person replies may be there already; a release run's own earlier report can be the thread's first message.
     messages = thread_messages(token, channel, thread, send, parent=bool(rel)) if thread else []
+    split = not thread and bool(args.run_url)
     if groups.get("stop_reason"):
-        text = stopped_text(run_id, stop_phrase(groups["stop_reason"]), args.run_url, run_url, rel)
+        text = stopped_text(run_id, stop_phrase(groups["stop_reason"]), args.run_url, run_url, rel, with_link=not split)
         marker = (stop_marker(run_id), f"skipped nightly run {run_id}")
     else:
         selected = groups.get("selected") or []
@@ -827,13 +803,21 @@ def main(argv=None, send=http, env=None):
                         known.setdefault("specs", {})[s["full_name"]] = {"flags": {"linear_failed": True}}
         text = report_text(run_id, selected, load_answers(selected, args.answers_dir), args.run_url, qa_group,
                            team_groups(env.get("SLACK_TEAM_GROUPS", "")), groups.get("skipped") or [], repo=args.repo, states=pr_states(messages),
-                           nightly_url=run_url, known=known, rel=rel)
+                           nightly_url=run_url, known=known, rel=rel, with_link=not split)
         marker = (report_marker(run_id), f"report for nightly run {run_id}")
-    if thread:
-        post_in_thread(token, channel, args.repo, run_id, run_url, marker, text, send, result, thread=thread, messages=messages)
-    else:
-        posted = slack(token, "chat.postMessage", {"channel": channel, "text": text}, send)
+    if rel and args.run_url:
+        marker = (re.escape(link(args.run_url, "Autopilot run")), "this autopilot run's report")
+    if not thread:
+        payload = {"channel": channel, "text": text, **({"metadata": report_metadata(args.run_url)} if split else {})}
+        posted = slack(token, "chat.postMessage", payload, send)
+        if split and posted.get("ts"):
+            slack(token, "chat.postMessage", {"channel": channel, "thread_ts": posted["ts"], "text": link(args.run_url, "Autopilot run")}, send)
         result.update(posted=True, ts=posted.get("ts"), reason=f"no alert for nightly run {run_id} in the channel, posted the report as its own message")
+    elif rel and own_root(messages, args.run_url) and not already_replied(token, channel, thread, marker[0], send, messages):
+        posted = slack(token, "chat.postMessage", {"channel": channel, "thread_ts": thread, "text": link(args.run_url, "Autopilot run")}, send)
+        result.update(posted=True, thread_ts=thread, ts=posted.get("ts"), reason="the thread's first message is this run's report, posted the run's link it was missing")
+    else:
+        post_in_thread(token, channel, args.repo, run_id, run_url, marker, text, send, result, thread=thread, messages=messages)
     record(args.out, args.summary, result)
     return 0
 

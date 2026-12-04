@@ -12,6 +12,8 @@ from collect_nightly import FAIL_STATES, MIN_HISTORY, gh_api, setting, write_out
 # Run tiers and environment labels never decide a group.
 IGNORED_LABELS = {"pr", "nightly", "core", "non-default", "experimental", "managementv1"}
 IGNORED_PREFIXES = ("hyperscaler:", "deployment:", "postgresql:", "mysql:", "mariadb:", "prerelease")
+BOT_LOGIN = "vcluster-qa-bot"
+BOT_BRANCH_PREFIX = "flake-fixer/"
 
 
 def ignored():
@@ -103,6 +105,89 @@ def own_spec_text(body):
     return m.group(1) if m else (body or "")
 
 
+FENCE = re.compile(r"(`{3,}|~{3,})(.*)$")
+LIST_MARKER = re.compile(r"([-*+]|(\d{1,9})[.)])(?: +|$)")
+BREAK = re.compile(r"([-*_])(?:[ \t]*\1){2,}[ \t]*$")
+HEADING = re.compile(r"#{1,6}(?:[ \t]|$)")
+UNDERLINE = re.compile(r"(?:=+|-+)[ \t]*$")
+INLINE_COMMENT = re.compile(r"<!--(?:(?!\n[ \t]*\n).)*?-->", re.S)  # a comment inside a paragraph, however many lines it runs on
+
+
+def own_words(text):
+    """The text as GitHub shows it, without quotes (`> ...` and the lines a quoted paragraph runs on to), fenced or
+    indented code blocks and HTML comments, where an example or a pasted report can name a spec the pull request is not
+    about. Lists, thematic breaks, headings and indentation follow GitHub's Markdown rules, so a block ends where GitHub
+    ends it. Raw HTML such as `<details>` is read as plain lines. A comment after visible text, `done <!-- Fixes X -->`,
+    goes too, also when it runs on to the next lines of its paragraph; one that never closes in its paragraph is text."""
+    kept, fence, inside, items, para, quoted, empty, comment = [], "", 0, [], False, False, None, False
+    for line in (text or "").replace("\r\n", "\n").split("\n"):
+        flat = line.expandtabs(4)
+        rest = flat.lstrip(" ")
+        col = len(flat) - len(rest)
+        if fence and (not rest or col >= inside):
+            m = FENCE.match(rest)
+            if m and col - inside < 4 and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not m.group(2).strip():
+                fence = ""
+            continue
+        if comment:
+            comment = "-->" not in line
+            continue
+        if not rest:
+            items = [c for c in items if c != empty or col >= c]
+            kept.append(line)
+            para, quoted, empty = False, False, None
+            continue
+        fence, marked, opened, empty = "", False, [c for c in items if c <= col], None
+        base = opened[-1] if opened else 0
+        while col - base < 4 and not BREAK.match(rest) and (m := LIST_MARKER.match(rest)):
+            bare = m.end() == len(rest)
+            if para and not quoted and not marked and opened == items and (bare or (m.group(2) and int(m.group(2)) != 1)):
+                break
+            start, gap, rest = col + len(m.group(1)), m.end() - len(m.group(1)), rest[m.end():]
+            base, col, marked = start + (gap if rest and gap < 5 else 1), start + gap, True
+            opened, empty = opened + [base], (base if bare else None)
+        near = col - base < 4
+        f = near and FENCE.match(rest)
+        f = f if f and not (f.group(1)[0] == "`" and "`" in f.group(2)) else None
+        quote, rule, heading = near and rest.startswith(">"), near and BREAK.match(rest), near and HEADING.match(rest)
+        note = near and rest.startswith("<!--")
+        if para and not (marked or f or quote or rule or heading or note):
+            if not quoted:
+                kept.append(line)
+                para = not (near and opened == items and UNDERLINE.match(rest))
+            continue
+        items, carried, para, quoted = opened, para and quoted, False, False
+        if note:
+            comment = "-->" not in rest[4:]
+        elif f:
+            fence, inside = f.group(1), base
+        elif quote:
+            inner = rest
+            while inner.lstrip(" ").startswith(">"):
+                inner = inner.lstrip(" ")[1:]
+                inner = inner[1:] if inner.startswith(" ") else inner
+            inner, code = inner.lstrip(" "), inner.startswith("    ") and not carried
+            while not carried and (m := LIST_MARKER.match(inner)):
+                inner = inner[m.end():]
+            para = quoted = bool(inner) and not code and not (FENCE.match(inner) or BREAK.match(inner) or HEADING.match(inner))
+        elif near or not rest:
+            kept.append(line)
+            para = bool(rest) and not (rule or heading)
+    return INLINE_COMMENT.sub(" ", "\n".join(kept))
+
+
+def fixer_pr(pr):
+    """The flake fixer's own PR: opened by the bot from a `flake-fixer/` branch."""
+    return BOT_LOGIN in str(pr.get("author") or "") and str(pr.get("branch") or "").startswith(BOT_BRANCH_PREFIX)
+
+
+def pr_names_spec(pr, full_name):
+    """Whether the PR is about the spec, in its own words: the title, and the fixer's `## Spec` section or any other
+    PR's whole body. A quote or a code block does not count."""
+    body = own_words(pr.get("body"))
+    return names_spec(own_words(pr.get("title")) + "\n" + (own_spec_text(body) if fixer_pr(pr) else body), full_name)
+
+
 NODE_MARKER = re.compile(r"\[(?:It|(?:Just|Synchronized|Report)?(?:Before|After)(?:All|Each|Suite)|DeferCleanup[^\]]*)\]")
 ARROW_JOIN = re.compile(r"`[ \t]*(?:→|->|>)[ \t]*`")
 
@@ -182,7 +267,7 @@ def select(nightly, prs, max_groups, max_specs):
         # A release run still triages it, the open PRs go along as context: one may be about another failure of the spec.
         covered = []
         for s in list(specs):
-            named = [pr for pr in prs if names_spec(own_spec_text(pr["body"]), s["full_name"])]
+            named = [pr for pr in prs if pr_names_spec(pr, s["full_name"])]
             if named and release:
                 s["open_prs"] = [{"number": pr["number"], "url": pr["url"], "title": pr["title"]} for pr in named[:MAX_OPEN_PRS]]
             elif named:

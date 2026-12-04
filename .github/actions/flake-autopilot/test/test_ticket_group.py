@@ -1,4 +1,5 @@
 import base64
+import contextlib
 import json
 import os
 import subprocess
@@ -18,6 +19,7 @@ from test_select_groups import outputs_of  # noqa: E402
 
 SCRIPT = os.path.join(os.path.dirname(__file__), "..", "scripts", "ticket_group.py")
 NAME = "Alpha does the thing"
+BOT = {"login": "vcluster-qa-bot[bot]"}
 RUNNER = "/home/runner/work/loft-enterprise/loft-enterprise/"
 
 
@@ -42,6 +44,34 @@ def result(status="one", sp=None, matches=None):
     return {"ticket": {"id": "ENGQA-1", "url": "https://linear.app/loft/issue/ENGQA-1", "title": "Flaky: alpha", "requester": "u1"},
             "status": status, "spec": sp if status == "one" else None, "matches": matches if matches is not None else ([sp] if status == "one" else []),
             "match_count": len(matches) if matches is not None else (1 if status == "one" else 0), "window": window(), "matched_by": "spec-line"}
+
+
+def github(items, files, error=subprocess.CalledProcessError(1, "gh"), branches=None):
+    """A search that finds `items`, each PR's changed files from `files` (a name, or a dict with a renamed file's old
+    path) and its branch from `branches`; `files` None fails the file read with `error`, a PR missing from `branches`
+    fails the branch read. `api.calls` lists every path read."""
+    def api(path):
+        api.calls.append(path)
+        if path.startswith("search/issues"):
+            return {"items": items}
+        if "/files" not in path:
+            number = int(path.rsplit("/", 1)[1])
+            if number not in (branches or {}):
+                raise error
+            return {"head": {"ref": branches[number]}}
+        if files is None:
+            raise error
+        number, page = int(path.split("/pulls/")[1].split("/")[0]), int(path.rsplit("page=", 1)[1])
+        return [f if isinstance(f, dict) else {"filename": f} for f in files.get(number, [])[(page - 1) * 100:page * 100]]
+    api.calls = []
+    return api
+
+
+@contextlib.contextmanager
+def reading(api):
+    """The search and the file reads both answered by `api`."""
+    with mock.patch("ticket_group.gh_api", side_effect=api), mock.patch("verify_fix.gh_api", side_effect=api):
+        yield api
 
 
 def report(state="failed", with_spec=True):
@@ -117,44 +147,100 @@ class HelpersTest(unittest.TestCase):
                  {"number": 9, "html_url": "https://x/pull/9", "title": "fix: alpha again", "body": "Spec `Alpha does the thing`", "pull_request": {"merged_at": "2026-11-14T00:00:00Z"}},
                  {"number": 10, "html_url": "https://x/pull/10", "title": "ci: the ticket mode", "body": "Part of ENGQA-1. Replayed on ENGQA-1 and ENGQA-12: ENGQA-1 is quiet", "pull_request": {"merged_at": "2026-11-16T00:00:00Z"}},
                  {"number": 11, "html_url": "https://x/pull/11", "title": "fix: other", "body": "Fixes ENGQA-12", "pull_request": {"merged_at": "2026-11-17T00:00:00Z"}}]
-        with mock.patch("ticket_group.gh_api", return_value={"items": items}) as api, mock.patch("ticket_group.changes_the_code", return_value=True):
+        with reading(github(items, {9: ["e2e/test_a.go"]})) as api:
             fixes = merged_fixes("o/r", "ENGQA-1", spec([]))
         self.assertEqual([p["number"] for p in fixes], [9, 7], "newest first; a mention, a longer id or a longer spec name is no fix")
-        self.assertIn("%22ENGQA-1%22", api.call_args_list[0][0][0])
-        self.assertIn("%22does%20the%20thing%22", api.call_args_list[1][0][0])
+        searches = [c for c in api.calls if c.startswith("search/")]
+        self.assertIn("%22ENGQA-1%22", searches[0])
+        self.assertIn("%22does%20the%20thing%22", searches[1])
+
+    def test_a_pr_that_names_the_spec_only_in_an_example_or_changes_only_ci_is_no_fix(self):
+        merged = {"pull_request": {"merged_at": "2026-11-26T00:00:00Z"}}
+        items = [dict(merged, number=21, title="ci: clearer comments", body=f"After:\n\n> - **Test:** `{NAME}`\n> - **Ticket:** moved"),
+                 dict(merged, number=22, title="ci: a report", body=f"```\n• `{NAME}` failed\n```\nPart of ENGQA-9"),
+                 dict(merged, number=23, title="ci: nightly timeout", body=f"Gives `{NAME}` more time."),
+                 dict(merged, number=24, title="ci: nightly runner", body="Fixes ENGQA-1"),
+                 dict(merged, number=25, title="fix: alpha", body=f"> Before\n\nFixes `{NAME}`."),
+                 dict(merged, number=26, title="ci: example", body="> Fixes ENGQA-1"),
+                 dict(merged, number=27, title="fix: big", body=f"Fixes `{NAME}`."),
+                 dict(merged, number=28, title="ci: indented", body=f"- After:\n  > - **Test:** `{NAME}`"),
+                 dict(merged, number=29, title="ci: nested", body=f"- a report:\n  ```\n  `{NAME}`\n  ```"),
+                 dict(merged, number=30, title="fix: between", body=f"```\nlog one\n```\nFixes `{NAME}`.\n```\nlog two\n```"),
+                 dict(merged, number=31, title="fix(e2e): beta", body=f"## Spec\n`Beta does it`\n\n## Verification\n- run 2 failed on `{NAME}`, outside this fix", user=BOT),
+                 dict(merged, number=32, title="fix(e2e): alpha", body=f"Opened by the bot.\n\n## Spec\n`{NAME}`\n\n## Root cause\nThe wait is short.", user=BOT),
+                 dict(merged, number=33, title="test: move alpha", body=f"Moves `{NAME}`."),
+                 dict(merged, number=34, title="fix: alpha cleanup", body=f"## Spec\nThe cluster is deleted once.\n\n## What changed\n`{NAME}` waits for the delete.", user={"login": "someone"}),
+                 dict(merged, number=35, title="ci: tilde example", body="~~~markdown\nFixes ENGQA-1\n~~~"),
+                 dict(merged, number=36, title="ci: a bot PR example", body=f"Like this:\n\n```\n## Spec\n`{NAME}`\n```\n\nChanges the bot prompt."),
+                 dict(merged, number=37, title="fix(e2e): beta", body=f"## Spec\n`Beta does it`\n\n## Verification\n- run 2 failed on `{NAME}`, outside this fix", user=BOT),
+                 dict(merged, number=38, title="ci: long fence", body=f"````\n```\nFixes ENGQA-1\n```\n`{NAME}`\n````"),
+                 dict(merged, number=39, title="ci: open fence", body=f"Log:\n~~~\n`{NAME}` failed"),
+                 dict(merged, number=40, title="fix(e2e): gamma", body="## Spec\n`Gamma does the thing twice`", user=BOT),
+                 dict(merged, number=41, title="ci: runner excerpt", body="- Runner excerpt:\n\n  ```text\n  runner exited\n\nFixes ENGQA-1"),
+                 dict(merged, number=42, title="ci: bullet fence", body="- ~~~\n  Fixes ENGQA-1\n  ~~~"),
+                 dict(merged, number=43, title="ci: numbered fence", body="1. ```\n   Fixes ENGQA-1\n   ```"),
+                 dict(merged, number=44, title="ci: bullet quote", body="- > Fixes ENGQA-1")]
+        files = {21: [".github/scripts/a.py"], 22: [".github/a.yaml"], 23: [".github/workflows/e2e-ginkgo-nightly.yaml"], 25: ["e2e/test_a.go"],
+                 27: [f".github/f{i}.py" for i in range(100)] + ["pkg/x.go"], 28: ["e2e/x.go"], 29: ["e2e/x.go"], 30: ["e2e/test_a.go"], 31: ["e2e/test_b.go"],
+                 32: ["e2e/test_a.go"], 33: [{"filename": ".github/old/test_a.go", "previous_filename": "e2e/test_a.go"}], 34: ["e2e/test_a.go"],
+                 35: [".github/a.md"], 36: ["e2e/x.go"], 37: ["e2e/test_b.go"], 38: ["e2e/x.go"], 39: ["e2e/x.go"]}
+        with reading(github(items, files, branches={31: "flake-fixer/1-beta", 32: "flake-fixer/2-alpha"})) as api:
+            fixes = merged_fixes("o/r", "ENGQA-1", spec([]))
+        self.assertEqual(sorted(p["number"] for p in fixes), [24, 25, 27, 30, 32, 33, 34, 41],
+                         "a spec named in a quote or a code block, even indented, under a list item, in a ~~~ or a longer fence or one never closed, "
+                         "in the fixer PR's verification, or by a PR that changes only CI files, is no fix; a closing line is, whatever it changes, "
+                         "unless it sits in a fence; a file moved out of the code counts as a change; a person's PR counts its whole body, "
+                         "whatever its headings; the fixer's PR whose branch cannot be read does not count by name; a fence or a quote in a list "
+                         "item ends with the item, and one right after the list marker is still a fence or a quote")
+        self.assertEqual([c for c in api.calls if "/files" not in c and not c.startswith("search/")], ["repos/o/r/pulls/31", "repos/o/r/pulls/32", "repos/o/r/pulls/37"],
+                         "the branch is read only for a PR the bot opened that names the spec somewhere")
+        reads = [c for c in api.calls if "/files" in c]
+        self.assertEqual(reads[:4], ["repos/o/r/pulls/23/files?per_page=100&page=1", "repos/o/r/pulls/25/files?per_page=100&page=1",
+                                     "repos/o/r/pulls/27/files?per_page=100&page=1", "repos/o/r/pulls/27/files?per_page=100&page=2"],
+                         "files are read only for a name match, once per PR, page by page")
+        self.assertFalse([c for c in reads if "/pulls/28/" in c or "/pulls/29/" in c or "/pulls/31/" in c], "no read for a name the PR never says in its own words")
+        for error in (subprocess.CalledProcessError(1, "gh"), ValueError("not JSON"), RuntimeError("gh api failed")):
+            with reading(github(items[4:5], None, error)), mock.patch("sys.stderr"):
+                self.assertEqual(merged_fixes("o/r", "ENGQA-1", spec([])), [], f"files that cannot be read do not make a fix: {error!r}")
+        failed = subprocess.CompletedProcess(["gh"], 1, "", "gh: Not Found (HTTP 404)")
+        with mock.patch("ticket_group.gh_api", return_value={"items": items[4:5]}), mock.patch("rerun_specs.subprocess.run", return_value=failed) as run, mock.patch("sys.stderr"):
+            self.assertEqual(merged_fixes("o/r", "ENGQA-1", spec([])), [], "a failed `gh` behind the file read is a warning, not a crash of the ticket run")
+        self.assertIn("repos/o/r/pulls/25/files?per_page=100&page=1", run.call_args[0][0], "the real file read ran and failed")
+
+    def test_a_closing_line_counts_only_where_github_shows_it(self):
+        hidden = ("- - -\n  ~~~text\nFixes ENGQA-1\n~~~", "* * *\n  ```\nFixes ENGQA-1\n```", "- a\n- - -\n  ~~~\nFixes ENGQA-1\n~~~",
+                  " 1.\n   ```\nFixes ENGQA-1\n```", "Steps\n2. run\n   ~~~\nFixes ENGQA-1\n~~~", "~~~\n    ~~~\nFixes ENGQA-1\n~~~",
+                  "    ~~~text\n~~~\nFixes ENGQA-1\n~~~", "> a quote\nFixes ENGQA-1", "- > a quote\nFixes ENGQA-1", "    Fixes ENGQA-1",
+                  "## Log\n    Fixes ENGQA-1", "-\n\n    Fixes ENGQA-1", "<!--\nFixes ENGQA-1\n-->", "> a quote\n> 1.\nFixes ENGQA-1",
+                  "Text\n===\n    Fixes ENGQA-1", " text\n-\n     Fixes ENGQA-1", "  1. text\n2. ~~~\n     Fixes ENGQA-1", "<!--\n\n  Fixes ENGQA-1",
+                  "  1.\n    Fixes ENGQA-1", "Adds the step. <!-- Fixes ENGQA-1 -->", "Adds the step. <!-- Fixes\nENGQA-1 -->", "Adds <!--\nFixes ENGQA-1\n-->")
+        shown = ("    ```\nFixes ENGQA-1", "\t~~~\nFixes ENGQA-1", "<!--\n```\n-->\nFixes ENGQA-1", "> a quote\n\nFixes ENGQA-1",
+                 "> a quote\n- Fixes ENGQA-1", "Text\n---\nFixes ENGQA-1", ">     code\nFixes ENGQA-1", "-\n  \n    Fixes ENGQA-1",
+                 "    - > q\nFixes ENGQA-1", "    > q\nFixes ENGQA-1", "-     ~~~\n    Fixes ENGQA-1", "> > q\n-\nFixes ENGQA-1", "<!-- c -->\nFixes ENGQA-1",
+                 "Fixes ENGQA-1 <!-- the ticket -->", "Adds <!-- a\n\nFixes ENGQA-1 -->")
+        for body in hidden + shown:
+            item = {"number": 45, "html_url": "https://x/pull/45", "title": "ci: an example", "body": body, "pull_request": {"merged_at": "2026-11-26T00:00:00Z"}}
+            with reading(github([item], {45: [".github/a.md"]})):
+                found = [p["number"] for p in merged_fixes("o/r", "ENGQA-1", spec([]))]
+            self.assertEqual(found, [45] if body in shown else [], f"{body!r}: GitHub {'shows' if body in shown else 'hides'} the closing line")
+        ci = {"number": 46, "html_url": "https://x/pull/46", "title": "ci: an example", "body": hidden[0], "pull_request": {"merged_at": "2026-11-15T12:00:00Z"}}
+        with reading(github([ci], {46: [".github/a.md"]})):
+            v = verdict_of(result(sp=spec(["passed"] * 4 + ["failed"])), [], ".", "o/r")
+        self.assertEqual(v["verdict"], "active", "a CI-only PR whose closing line sits in a fence after a thematic break does not fix the ticket")
+        ci = {"number": 47, "html_url": "https://x/pull/47", "title": "ci: the step", "body": f"Adds a step for `{NAME}`. <!-- Fixes ENGQA-1 -->", "pull_request": {"merged_at": "2026-11-15T12:00:00Z"}}
+        with reading(github([ci], {47: [".github/a.yaml"]})):
+            v = verdict_of(result(sp=spec(["passed"] * 4 + ["failed"])), [], ".", "o/r")
+        self.assertEqual(v["verdict"], "active", "a CI-only PR that names the spec and closes the ticket only inside an HTML comment does not fix it either")
 
     def test_merged_fixes_for_several_specs_finds_a_fix_for_any_of_them(self):
         two = [dict(spec([]), full_name=NAME), dict(spec([]), full_name="Alpha does more", leaf="does more"), dict(spec([]), full_name="Alpha does the thing twice")]
         items = [{"number": 9, "html_url": "https://x/pull/9", "title": "fix: alpha", "body": "Fixes `Alpha does more`", "pull_request": {"merged_at": "2026-11-14T00:00:00Z"}},
                  {"number": 10, "html_url": "https://x/pull/10", "title": "fix: beta", "body": "Fixes `Alpha does yet more`", "pull_request": {"merged_at": "2026-11-15T00:00:00Z"}}]
-        with mock.patch("ticket_group.gh_api", return_value={"items": items}) as api, mock.patch("ticket_group.changes_the_code", return_value=True):
+        with reading(github(items, {9: ["e2e/test_a.go"], 10: ["e2e/test_a.go"]})) as api:
             fixes = merged_fixes("o/r", "ENGQA-1", *two)
         self.assertEqual([p["number"] for p in fixes], [9], "a PR that names any one of the specs whole is a fix, another name is not")
-        terms = [urllib.parse.unquote(c[0][0]).split('"')[1] for c in api.call_args_list]
+        terms = [urllib.parse.unquote(c).split('"')[1] for c in api.calls if c.startswith("search/")]
         self.assertEqual(terms, ["ENGQA-1", "does the thing", "does more"], "one search for the ticket and one per distinct spec text")
-
-    def test_a_merged_pr_that_only_names_the_spec_in_its_text_is_no_fix(self):
-        items = [{"number": 9753, "html_url": "https://x/pull/9753", "title": "ci(flake-autopilot): clearer ticket comments", "body": "Before (ENGQA-1, as posted):\n> - **Test:** `Alpha does the thing`",
-                  "pull_request": {"merged_at": "2026-11-26T00:00:00Z"}},
-                 {"number": 20, "html_url": "https://x/pull/20", "title": "fix: alpha", "body": "Fixes ENGQA-1", "pull_request": {"merged_at": "2026-11-20T00:00:00Z"}}]
-        files = {9753: [{"filename": ".github/scripts/flake-autopilot/linear_ticket.py"}, {"filename": ".github/tests/flake-autopilot/test_linear_ticket.py"}],
-                 20: [{"filename": ".github/workflows/e2e-ginkgo.yaml"}, {"filename": "e2e/test_a.go"}]}
-
-        def api(path):
-            if path.startswith("search/issues"):
-                return {"items": items}
-            return files[int(path.split("/pulls/")[1].split("/")[0])]
-        with mock.patch("ticket_group.gh_api", side_effect=api), mock.patch("verify_fix.gh_api", side_effect=api):
-            self.assertEqual([p["number"] for p in merged_fixes("o/r", "ENGQA-1", spec([]))], [20],
-                             "ENGQA-1354: a CI PR that quoted the spec in an example comment was taken for its fix and the ticket moved to Ready for Release")
-
-        def failing(path):
-            if path.startswith("search/issues"):
-                return {"items": items[1:]}
-            raise subprocess.CalledProcessError(1, "gh")
-        with mock.patch("ticket_group.gh_api", side_effect=failing), mock.patch("verify_fix.gh_api", side_effect=failing), mock.patch("sys.stderr"):
-            self.assertEqual(merged_fixes("o/r", "ENGQA-1", spec([])), [], "an unreadable file list is no evidence of a fix")
-
 
     def test_closes_ticket(self):
         for text in ("Fixes ENGQA-1", "closes [ENGQA-1](https://linear.app/loft/issue/ENGQA-1)", "Resolved ENGQA-1.", "fix ENGQA-1 in the helper"):
@@ -218,6 +304,18 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual((v["verdict"], v["pr"]["number"]), ("in-flight", 5))
         closing = [{"number": 6, "url": "https://x/pull/6", "title": "fix: alpha", "body": "## Which issue(s) does this PR fix\nFixes ENGQA-1\n"}]
         self.assertEqual(verdict_of(result(), closing, ".", "o/r", fixes=[])["verdict"], "in-flight", "a template-style open PR that closes the ticket is in flight too")
+        fixer = {"branch": "flake-fixer/1-beta", "author": "vcluster-qa-bot[bot]"}
+        beta = f"## Spec\n`Beta does it`\n\n## Verification\n- run 2 failed on `{NAME}`, outside this fix"
+        for why, body, by in (("a quoted example", f"After:\n\n> - **Test:** `{NAME}`", {}), ("a quoted closing line", "> Fixes ENGQA-1", {}),
+                              ("a closing line in a ~~~ fence", "~~~\nFixes ENGQA-1\n~~~", {}), ("a bot PR's example in a fence", f"```\n## Spec\n`{NAME}`\n```", {}),
+                              ("the fixer PR's verification", beta, fixer)):
+            other = [dict({"number": 8, "url": "https://x/pull/8", "title": "ci: comments", "body": body}, **by)]
+            self.assertEqual(verdict_of(result(), other, ".", "o/r", fixes=[])["verdict"], "quiet", f"{why} is not a fix in flight")
+        for why, by in (("a person's PR with a Spec heading", {"author": "someone", "branch": "fix/alpha"}), ("a PR read from a file without branch and author", {})):
+            v = verdict_of(result(), [dict({"number": 10, "url": "https://x/pull/10", "title": "fix: alpha", "body": beta}, **by)], ".", "o/r", fixes=[])
+            self.assertEqual(v["verdict"], "in-flight", f"{why}: its whole body counts")
+        own = [dict({"number": 9, "url": "https://x/pull/9", "title": "fix(e2e): alpha", "body": f"## Spec\n`{NAME}`\n\n## Verification\n- green"}, **fixer)]
+        self.assertEqual(verdict_of(result(), own, ".", "o/r", fixes=[])["verdict"], "in-flight", "a bot PR whose Spec section names it is")
         self.assertNotIn("status", v["pr"], "a PR without the bot's status line carries none")
         mention = [{"number": 7, "url": "https://x/pull/7", "title": "ci", "body": "Part of ENGQA-1 and ENGQA-12"}]
         self.assertEqual(verdict_of(result(), mention, ".", "o/r", fixes=[])["verdict"], "quiet", "a mention is not a fix in flight")
@@ -325,10 +423,10 @@ class GroupTest(unittest.TestCase):
         looked.assert_called_once_with("o/r", "ENGQA-1", *quiet)
         later = [dict(q, leaf=n.split(" ", 1)[1]) for q, n in zip(quiet, names)]
         merged_later = {"number": 9, "html_url": "https://x/pull/9", "title": "fix: alpha", "body": "Fixes `Alpha does more`", "pull_request": {"merged_at": "2026-11-01T00:00:00Z"}}
-        with mock.patch("ticket_group.gh_api", return_value={"items": [merged_later]}) as api, mock.patch("ticket_group.changes_the_code", return_value=True):
+        with reading(github([merged_later], {9: ["e2e/test_a.go"]})) as api:
             self.assertEqual(verdict_of(result("many", matches=later), [], ".", "o/r")["verdict"], "ambiguous",
                              "a merged fix for the second test keeps the ticket open too; a Spec: line for it answers `fixed`")
-        self.assertIn("does%20more", api.call_args_list[2][0][0], "the second test's text is searched too")
+        self.assertIn("does%20more", [c for c in api.calls if c.startswith("search/")][2], "the second test's text is searched too")
         self.assertEqual(ticket_group.quiet_matches(quiet[:1], window()), [], "one test takes the one-test path")
         most = [dict(quiet[0], full_name=f"Alpha {i}") for i in range(MAX_QUIET_MATCHES)]
         self.assertEqual(verdict_of(result("many", matches=most), [], ".", "o/r", fixes=[])["verdict"], "quiet", f"{MAX_QUIET_MATCHES} specs still run")
@@ -401,6 +499,20 @@ class GroupTest(unittest.TestCase):
             verdict, nightly, groups = build(result(sp=sp), [], ".", "o/r", "nightly.yaml", "main-sha", fixes=[])
         self.assertEqual((verdict["verdict"], groups["selected"], groups["stop_reason"]), ("active", [], "suite-failure: BeforeSuite failed"))
         self.assertIn("; the pipeline stops there: suite-failure: BeforeSuite failed", verdict["reason"])
+
+    def test_an_active_spec_named_only_in_a_quote_or_another_fix_keeps_its_group(self):
+        sp = spec(["failed", "passed", "passed", "passed", "passed"])
+        run = {"run_id": 100, "url": "https://x/runs/100", "created_at": "2026-11-19T00:00:00Z", "head_sha": "sha0", "conclusion": "failure", "event": "schedule"}
+        prs = [{"number": 5, "url": "https://x/pull/5", "title": "ci: comments", "body": f"After:\n\n> - **Test:** `{NAME}`", "branch": "ci/comments", "author": "someone"},
+               {"number": 6, "url": "https://x/pull/6", "title": "ci: report", "body": f"~~~\n`{NAME}` failed\n~~~", "branch": "ci/report", "author": "someone"},
+               {"number": 7, "url": "https://x/pull/7", "title": "fix(e2e): beta", "body": f"## Spec\n`Beta does it`\n\n## Verification\n- run 2 failed on `{NAME}`",
+                "branch": "flake-fixer/1-beta", "author": "vcluster-qa-bot[bot]"}]
+        with mock.patch("ticket_group.fetch_run", return_value=dict(run)), mock.patch("ticket_group.run_jobs", return_value=[]), \
+                mock.patch("collect_nightly.download_report", return_value=report()):
+            verdict, nightly, groups = build(result(sp=sp), prs, ".", "o/r", "nightly.yaml", "main-sha", fixes=[])
+        self.assertEqual((verdict["verdict"], groups["stop_reason"], groups["skipped"]), ("active", "", []))
+        self.assertEqual([(g["label"], [s["full_name"] for s in g["specs"]], g["covered"]) for g in groups["selected"]], [("feature: alpha", [NAME], [])],
+                         "the verdict and the group read open PRs the same way, so a ticket the verdict calls active reaches the fixer")
 
     def test_active_spec_already_in_an_open_pr_is_in_flight_before_any_download(self):
         prs = [{"number": 5, "url": "https://x/pull/5", "title": "fix", "body": "`Alpha does the thing`"}]
