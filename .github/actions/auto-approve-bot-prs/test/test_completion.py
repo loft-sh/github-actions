@@ -23,6 +23,10 @@ def check(name="build", conclusion="success", app=15368, id=1, status="completed
             "id": id, "status": status, "started_at": "2026-11-17T10:00:00Z"}
 
 
+def bot_pass():
+    return {**check("qa-review", id=5), "external_id": "qa-review-gate:bot"}
+
+
 class FakeGitHub:
     def __init__(self):
         self.pr = {"number": 123, "state": "open", "draft": False, "mergeable": True,
@@ -35,7 +39,7 @@ class FakeGitHub:
             "enforcement_level": "non_admins", "contexts": ["build"],
             "checks": [{"context": "build", "app_id": 15368}]}}
         self.rules = []
-        self.runs = [check()]
+        self.runs = [check(), bot_pass()]
         self.statuses = []
         self.reviews = []
         self.writes = []
@@ -125,8 +129,8 @@ class CompletionTests(unittest.TestCase):
             return {**check("qa-review", id=id, app=app), "external_id": external_id}
         cases = [("bot pass", [qa("qa-review-gate:bot")], 1),
                  ("bot pass graded against a base", [qa("qa-review-gate:bot^release-5.0")], 1),
-                 ("no gate in this repo", [], 1),
-                 ("another app's run is not the gate", [qa("qa-review-gate:scope", app=99)], 1),
+                 ("no gate in this repo", [], 0),
+                 ("another app's run is not the gate", [qa("qa-review-gate:scope", app=99)], 0),
                  ("a person's push, out of scope", [qa("qa-review-gate:scope^release-5.0")], 0),
                  ("override", [qa("qa-review-gate:override")], 0),
                  ("panel verdict, no external id", [qa("")], 0),
@@ -137,6 +141,15 @@ class CompletionTests(unittest.TestCase):
                 self.api.runs = [check()] + qa_runs
                 self.evaluate()
                 self.assertEqual(len(self.api.writes), approvals)
+
+    def test_missing_qa_gate_warns_with_remedy(self):
+        self.api.runs = [check()]
+        with patch("builtins.print") as printer:
+            self.evaluate()
+        self.assertEqual(self.api.writes, [])
+        self.assertTrue(any("::warning::" in call.args[0] and
+                            "add the qa-review gate to the repository" in call.args[0]
+                            for call in printer.call_args_list))
 
     def test_reconcile_existing_approval_is_noop(self):
         self.reconcile()
@@ -183,7 +196,7 @@ class CompletionTests(unittest.TestCase):
         self.assertEqual(len(self.api.writes), 1)
 
     def test_skipped_rerun_cannot_hide_failure_but_successful_rerun_can(self):
-        self.api.runs = [check(conclusion="failure"), check(conclusion="skipped", id=2)]
+        self.api.runs = [check(conclusion="failure"), check(conclusion="skipped", id=2), bot_pass()]
         self.evaluate()
         self.assertEqual(self.api.writes, [])
         self.api.runs.append(check(id=3))
@@ -287,7 +300,7 @@ class CompletionTests(unittest.TestCase):
                     "required_status_checks": [{"context": "lint", "integration_id": 15368}]}}]
                 self.evaluate()
                 self.assertEqual(self.api.writes, [])
-                self.api.runs = [check("lint")]
+                self.api.runs = [check("lint"), bot_pass()]
                 self.evaluate()
                 self.assertEqual(len(self.api.writes), 1)
 
@@ -306,7 +319,7 @@ class CompletionTests(unittest.TestCase):
 
     def test_unpinned_legacy_status_can_satisfy_requirement(self):
         self.api.protection["required_status_checks"]["checks"][0]["app_id"] = None
-        self.api.runs = []
+        self.api.runs = [bot_pass()]
         self.api.statuses = [{"context": "build", "id": 1, "state": "pending"}]
         self.evaluate()
         self.assertEqual(self.api.writes, [])
