@@ -125,8 +125,8 @@ def find_alert(token, channel, run_url, oldest, send=http):
 
 
 def thread_messages(token, channel, thread, send=http, parent=False):
-    """The replies in the alert's thread, the alert itself left out unless `parent` asks for it."""
-    page = slack(token, "conversations.replies", {"channel": channel, "ts": thread, "limit": PAGE_SIZE}, send)
+    """The replies in the alert's thread, the alert itself left out unless `parent` asks for it, with their metadata."""
+    page = slack(token, "conversations.replies", {"channel": channel, "ts": thread, "limit": PAGE_SIZE, "include_all_metadata": "true"}, send)
     return page.get("messages", [])[0 if parent else 1:]
 
 
@@ -677,18 +677,20 @@ def record(out, summary, result):
     print(line)
 
 
-def own_root(messages, about, repo, run_url):
-    """Whether the thread's first message is this autopilot run's own post: the nightly's report or stop note (`about`
-    is its marker), posted after this run started. An earlier try of this run posted it as its own message and then
-    failed on the reply with the run's link, which is all that is still missing."""
-    first = messages[0] if messages else {}
-    own_id, _ = nightly_run(run_url)
-    if not own_id or not re.search(about, first.get("text") or ""):
-        return False
-    try:
-        return float(first.get("ts") or 0) >= run_started(repo, own_id)
-    except ValueError:
-        return False
+REPORT_EVENT = "flake_autopilot_report"
+
+
+def report_metadata(run_url):
+    """Slack metadata for a report posted as its own message: the autopilot run that posted it, which no reader sees."""
+    return json.dumps({"event_type": REPORT_EVENT, "event_payload": {"run_url": run_url}})
+
+
+def own_root(messages, run_url):
+    """Whether the thread's first message is this autopilot run's own post, by the run URL in its metadata: an earlier
+    try of this run posted the report as its own message and then failed on the reply with the run's link, which is
+    all that is still missing. A run queued for the same nightly has another URL, so it posts its whole report."""
+    first = (messages[0] if messages else {}).get("metadata") or {}
+    return bool(run_url) and first.get("event_type") == REPORT_EVENT and (first.get("event_payload") or {}).get("run_url") == run_url
 
 
 def post_in_thread(token, channel, repo, run_id, run_url, marker, text, send, result, thread=None, messages=None, headers=False):
@@ -803,15 +805,15 @@ def main(argv=None, send=http, env=None):
                            team_groups(env.get("SLACK_TEAM_GROUPS", "")), groups.get("skipped") or [], repo=args.repo, states=pr_states(messages),
                            nightly_url=run_url, known=known, rel=rel, with_link=not split)
         marker = (report_marker(run_id), f"report for nightly run {run_id}")
-    about = marker
     if rel and args.run_url:
         marker = (re.escape(link(args.run_url, "Autopilot run")), "this autopilot run's report")
     if not thread:
-        posted = slack(token, "chat.postMessage", {"channel": channel, "text": text}, send)
+        payload = {"channel": channel, "text": text, **({"metadata": report_metadata(args.run_url)} if split else {})}
+        posted = slack(token, "chat.postMessage", payload, send)
         if split and posted.get("ts"):
             slack(token, "chat.postMessage", {"channel": channel, "thread_ts": posted["ts"], "text": link(args.run_url, "Autopilot run")}, send)
         result.update(posted=True, ts=posted.get("ts"), reason=f"no alert for nightly run {run_id} in the channel, posted the report as its own message")
-    elif rel and args.run_url and own_root(messages, about[0], args.repo, args.run_url) and not already_replied(token, channel, thread, marker[0], send, messages):
+    elif rel and own_root(messages, args.run_url) and not already_replied(token, channel, thread, marker[0], send, messages):
         posted = slack(token, "chat.postMessage", {"channel": channel, "thread_ts": thread, "text": link(args.run_url, "Autopilot run")}, send)
         result.update(posted=True, thread_ts=thread, ts=posted.get("ts"), reason="the thread's first message is this run's report, posted the run's link it was missing")
     else:
