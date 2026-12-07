@@ -7,6 +7,7 @@ Only the trusted launcher sees the private key. Errors never include API bodies.
 import base64
 import itertools
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -17,10 +18,20 @@ from pathlib import Path
 
 URL = "https://api.githubcopilot.com/mcp/"
 PERMISSIONS = {"contents": "write", "pull_requests": "write", "metadata": "read"}
+VAULTS = {"loft-sh/loft-enterprise": "qa-team-flake-fixer",
+          "loft-sh/vcluster-pro": "qa-team-flake-fixer-vcluster-pro"}
 
 
 class AppError(Exception):
     pass
+
+
+class PairingError(AppError):
+    pass
+
+
+PAIRING_REMEDY = ("repository and vault pairing could not be verified; set github-app-repository "
+                  "to the calling repository and vault-id to its matching QA vault")
 
 
 def _b64(value):
@@ -61,7 +72,9 @@ def mint(app_id, installation_id, key, repository):
 
 class GitHubCredential:
     def __init__(self, client, vault_id, app_id, installation_id, key, repository):
-        if (not vault_id or not app_id.isdigit() or not installation_id.isdigit()
+        if not vault_id or not repository:
+            raise PairingError(PAIRING_REMEDY)
+        if (not app_id.isdigit() or not installation_id.isdigit()
                 or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository)
                 or "PRIVATE KEY-----" not in key):
             raise AppError("invalid GitHub App configuration")
@@ -74,6 +87,16 @@ class GitHubCredential:
         if not force and time.time() < self.renew_at:
             return
         try:
+            expected = VAULTS.get(self.repository.lower())
+            caller = os.environ.get("GITHUB_REPOSITORY", "")
+            if not expected or caller.lower() != self.repository.lower():
+                raise PairingError(PAIRING_REMEDY)
+            try:
+                vault = self.client.with_options(timeout=30, max_retries=0).beta.vaults.retrieve(self.vault_id)
+            except Exception:
+                raise PairingError(PAIRING_REMEDY) from None
+            if getattr(vault, "display_name", None) != expected:
+                raise PairingError(PAIRING_REMEDY)
             token, expiry = mint(self.app_id, self.installation_id, self.key, self.repository)
             now = time.time()
             if expiry - now <= 300:
