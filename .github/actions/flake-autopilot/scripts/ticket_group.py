@@ -24,7 +24,7 @@ EVIDENCE_REPEAT = 1
 MIN_PASSES_SINCE_FIX = 3
 MIN_PASSES_ON_A_GUESS = 10
 EVIDENCE_REASON = "no failure in the window: {runs} runs at main's head, {passes} passes each, say whether it still fails"
-REPO_MARKS = {"loft-enterprise": r"github\.com/loft-sh/loft-enterprise/", "vcluster": r"github\.com/loft-sh/vcluster/", "vcluster-pro": r"vcluster-pro"}
+REPO_MARKS = {name: rf"https?://github\.com/loft-sh/{name}/" for name in ("loft-enterprise", "vcluster", "vcluster-pro")}
 RUN_URL = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/actions/runs/")
 OSS_TEST_PATH = re.compile(r"(?<![\w/])test/e2e_")
 
@@ -38,7 +38,9 @@ def other_repository_run(text, repo):
 
 
 def mentions_other_repository(text, repo):
-    """Whether the ticket names one of the other repositories the autopilot knows, for a ticket that names no spec here."""
+    """Whether the ticket links to one of the other repositories the autopilot knows, for a ticket that names no spec
+    here. Only a GitHub link counts: a local path that contains a repository's name, such as vcluster-pro's staged OSS
+    tree under `staging/github.com/loft-sh/vcluster/`, is this repository's."""
     marks = [p for name, p in REPO_MARKS.items() if name != repo.rsplit("/", 1)[-1].lower()]
     return bool(marks) and re.search("(?i)" + "|".join(marks), text) is not None
 

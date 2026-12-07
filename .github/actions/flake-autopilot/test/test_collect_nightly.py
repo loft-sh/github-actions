@@ -489,7 +489,7 @@ class ReleaseRunTest(unittest.TestCase):
     def test_the_script_hands_the_release_to_the_build_and_a_run_on_main_has_none(self):
         seen = []
 
-        def fake_build(repo, workflow, count, run_id=None, latest_report=None, release=None):
+        def fake_build(repo, workflow, count, run_id=None, latest_report=None, release=None, latest_platform_image=""):
             seen.append(release)
             return {"failures": []}
         with tempfile.TemporaryDirectory() as d, mock.patch.object(collect_nightly, "build", fake_build), \
@@ -502,6 +502,28 @@ class ReleaseRunTest(unittest.TestCase):
         self.assertEqual(seen, [{"ref": "v5.0.0-rc.7", "branch": "release-5.0", "forked_at": "t"}, None, None],
                          "the workflow passes the ref of every run; only a release branch makes it a release run")
 
+    def test_the_script_reads_the_platform_image_beside_the_report_it_was_handed(self):
+        seen = []
+
+        def fake_build(repo, workflow, count, run_id=None, latest_report=None, release=None, latest_platform_image=""):
+            seen.append(latest_platform_image)
+            return {"failures": []}
+        digest = "ghcr.io/loft-sh/vcluster-platform@sha256:" + "a" * 64
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(collect_nightly, "build", fake_build), \
+                contextlib.redirect_stderr(io.StringIO()):
+            report_path = os.path.join(d, "report.json")
+            with open(report_path, "w") as f:
+                json.dump({"SuiteSucceeded": False, "SpecReports": []}, f)
+            argv = ["collect_nightly.py", "--run-id", "500", "--latest-report", report_path, "--out", os.path.join(d, "nightly.json")]
+            with mock.patch.object(sys, "argv", argv):
+                collect_nightly.main()
+            with open(os.path.join(d, "platform-image"), "w") as f:
+                f.write(digest + "\n")
+            with mock.patch.object(sys, "argv", argv):
+                collect_nightly.main()
+        self.assertEqual(seen, ["", digest], "the nightly workflow fetches the artifact and hands the report in, so the collector "
+                                            "never downloads the artifact that holds the image; it reads the file next to the report")
+
 
 class BuildWithRunIdTest(unittest.TestCase):
     """--run-id classifies that run against the scheduled runs created before it."""
@@ -509,6 +531,25 @@ class BuildWithRunIdTest(unittest.TestCase):
     def api_run(self, run_id, created, event="schedule", conclusion="failure"):
         return {"id": run_id, "html_url": f"https://x/runs/{run_id}", "created_at": created,
                 "head_sha": f"sha{run_id}", "conclusion": conclusion, "event": event}
+
+    def test_the_image_beside_the_handed_report_is_the_target_run_s(self):
+        target = self.api_run(500, "2026-10-27T00:00:00Z", event="workflow_dispatch")
+
+        def fake_api(path, binary=False):
+            if path.endswith("/actions/runs/500"):
+                return target
+            if "/workflows/" in path:
+                return {"workflow_runs": []}
+            if path.endswith("/jobs?per_page=100"):
+                return {"jobs": []}
+            raise AssertionError(path)
+        digest = "ghcr.io/loft-sh/vcluster-platform@sha256:" + "b" * 64
+        with mock.patch.object(collect_nightly, "gh_api", fake_api), \
+             mock.patch.object(collect_nightly, "download_report", lambda repo, run_id: self.fail("the report was handed in")):
+            pro = build("loft-sh/vcluster-pro", "e2e-nightly.yaml", 3, run_id="500", latest_report=report(it("x", "failed")), latest_platform_image=digest)
+            le = build("loft-sh/loft-enterprise", "e2e-ginkgo-nightly.yaml", 3, run_id="500", latest_report=report(it("x", "failed")))
+        self.assertEqual((pro["latest_run"]["platform_image"], le["latest_run"]["platform_image"]), (digest, ""),
+                         "the reruns and the verification get the digest the nightly tested; a nightly that records none hands them nothing")
 
     def test_target_first_then_older_scheduled_runs_and_latest_report_reused(self):
         target = self.api_run(500, "2026-10-27T00:00:00Z", event="workflow_dispatch")

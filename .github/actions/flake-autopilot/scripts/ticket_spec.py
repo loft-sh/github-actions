@@ -11,7 +11,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from collect_nightly import FAIL_STATES, fetch_reports, list_runs, RUNNER_PATH_MARKER, setting, window_entry, write_output
+from collect_nightly import FAIL_STATES, fetch_reports, list_runs, path_map, RUNNER_PATH_MARKER, setting, test_roots, trim_path, window_entry, write_output
 from select_groups import NODE_MARKER, history_marks  # noqa: F401 - the same marker the lookup strips when it matches a ticket
 
 LINEAR_API = "https://api.linear.app/graphql"
@@ -30,8 +30,8 @@ SPEC_KEYWORD = re.compile(r"(?i)^[\s*\-#>]*(?:\*\*)?(?:spec|failing test|flaky t
 BACKTICK_RUN = re.compile(r"`[^`\n]+`(?:[ \t]*(?:→|->|>)[ \t]*`[^`\n]+`)*")
 BACKTICKED = re.compile(r"`([^`\n]+)`")
 QUOTED = re.compile(r"[\"“]([^\"”\n]{12,})[\"”]")
-GO_FILE = re.compile(r"^((?:e2e/[\w./-]+/)?[\w.-]+\.go)(?::(\d+))?$")
-GO_FILE_ANY = re.compile(r"(?<![\w/.-])((?:e2e/[\w./-]*/)?[\w.-]+\.go)(?::(\d+))?(?![\w/])")
+GO_FILE = r"^((?:{roots}[\w./-]+/)?[\w.-]+\.go)(?::(\d+))?$"
+GO_FILE_ANY = r"(?<![\w/.-])((?:{roots}[\w./-]*/)?[\w.-]+\.go)(?::(\d+))?(?![\w/])"
 LABEL_LIST = re.compile(r"\s*\[[^\]]*\]\s*$")
 LABEL_WORDS = re.compile(r"^(?:[\w:-]+(?: [\w:-]+)?)(?:, [\w:-]+(?: [\w:-]+)?)+$")
 ALTERNATION = re.compile(r"<([^<>|]+(?:\|[^<>|]+)+)>")
@@ -125,11 +125,33 @@ def phrases(line):
     return [" ".join(p.strip() for p in BACKTICKED.findall(m.group(0))) for m in BACKTICK_RUN.finditer(line)]
 
 
+def file_roots():
+    """What a ticket may put before a test file: the test roots, and the prefixes the path map rewrites, for a path
+    copied from a raw report. A match goes through `trim_path`, so the candidate names the file the catalog has."""
+    roots = [*test_roots(), *(reported for reported, _ in path_map())]
+    return "(?:" + "|".join(re.escape(r) for r in dict.fromkeys(roots)) + ")"
+
+
+def file_candidate(m):
+    return {"text": trim_path(m.group(1)), "kind": "file", "line": int(m.group(2)) if m.group(2) else None}
+
+
+def go_file(text):
+    """The test file a whole phrase names, with its line, else None."""
+    m = re.match(GO_FILE.replace("{roots}", file_roots()), text)
+    return file_candidate(m) if m else None
+
+
+def go_files(text):
+    """Every test file named in running text, each with its line."""
+    return [file_candidate(m) for m in re.finditer(GO_FILE_ANY.replace("{roots}", file_roots()), text)]
+
+
 def classify_phrase(text):
     text = LABEL_LIST.sub("", text).strip()
-    m = GO_FILE.match(text)
-    if m:
-        return {"text": m.group(1), "kind": "file", "line": int(m.group(2)) if m.group(2) else None}
+    file = go_file(text)
+    if file:
+        return file
     if text.startswith("[") or len(text.split()) < MIN_TEXT_WORDS or LABEL_WORDS.match(text):
         return None
     return {"text": text, "kind": "text"}
@@ -189,8 +211,8 @@ def candidates(ticket):
     for q in QUOTED.findall(re.sub(r"```.*?```", "", text, flags=re.S)):
         if len(q.split()) >= MIN_TEXT_WORDS and not LABEL_WORDS.match(q.strip()):
             add({"text": q.strip(), "kind": "quoted"})
-    for m in GO_FILE_ANY.finditer(text):
-        add({"text": m.group(1), "kind": "file", "line": int(m.group(2)) if m.group(2) else None})
+    for file in go_files(text):
+        add(file)
     found.sort(key=lambda c: KINDS.index(c["kind"]))
     return found[:MAX_CANDIDATES]
 

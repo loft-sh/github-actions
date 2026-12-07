@@ -363,6 +363,8 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(verdict_of(r, [], ".", "o/r", fixes=[])["verdict"], "not-covered")
         r["ticket"]["description"] = "nothing useful"
         self.assertEqual(verdict_of(r, [], ".", "o/r", fixes=[])["verdict"], "not-found")
+        r["ticket"]["description"] = "Flaky E2E spec in `vcluster-pro`"
+        self.assertEqual(verdict_of(r, [], ".", "o/r", fixes=[])["verdict"], "not-found", "only a link to the other repository says the ticket is about it")
         r["ticket"]["description"] = "Spec at `test/e2e_snapshot/test_snapshot_hosting.go:210` fails"
         self.assertEqual(verdict_of(r, [], ".", "o/r", fixes=[])["verdict"], "not-covered", "a test/e2e_ path alone names the other repository")
         matched = result()
@@ -381,6 +383,11 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(verdict_of(none, [], ".", "loft-sh/vcluster-pro", fixes=[])["verdict"], "not-found", "its own name is no other repository")
         none["ticket"]["description"] = "See https://github.com/loft-sh/loft-enterprise/blob/main/e2e/x.go"
         self.assertEqual(verdict_of(none, [], ".", "loft-sh/vcluster-pro", fixes=[])["verdict"], "not-covered")
+        none["ticket"]["description"] = "Fails in `staging/github.com/loft-sh/vcluster/e2e/test_coredns/coredns.go`, reported as `vendor/github.com/loft-sh/vcluster/e2e/test_coredns/coredns.go`"
+        self.assertEqual(verdict_of(none, [], ".", "loft-sh/vcluster-pro", fixes=[])["verdict"], "not-found",
+                         "a local path that contains a repository's name is no link to it: the staged OSS tree is this nightly's own")
+        none["ticket"]["description"] = "Flaky E2E spec in `loft-enterprise`, see github.com/loft-sh/loft-enterprise"
+        self.assertEqual(verdict_of(none, [], ".", "loft-sh/vcluster-pro", fixes=[])["verdict"], "not-found", "a bare name or a bare host is no link either")
 
     def test_another_repository_run_wins_over_a_matching_spec_name(self):
         r = result()

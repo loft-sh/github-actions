@@ -260,6 +260,16 @@ def download_platform_image(repo, run_id):
         return sidecar(zf, PLATFORM_IMAGE_FILE)
 
 
+def platform_image_beside(report_path):
+    """The `platform-image` file next to a report already on disk: the nightly workflow fetches the artifact before the
+    collector runs and hands the report in, so nothing downloads it again. "" when there is none."""
+    path = os.path.join(os.path.dirname(os.path.abspath(report_path)), PLATFORM_IMAGE_FILE)
+    if not os.path.isfile(path):
+        return ""
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.read().strip()
+
+
 def platform_image_of(repo, run_id):
     """The Platform image read along with the run's report, "" when the report was not downloaded here or carried none."""
     return _PLATFORM_IMAGES.get((repo, run_id), "")
@@ -472,9 +482,10 @@ def release_run(repo, ref, branch, default="main"):
     return release
 
 
-def build(repo, workflow, count, run_id=None, latest_report=None, release=None):
+def build(repo, workflow, count, run_id=None, latest_report=None, release=None, latest_platform_image=""):
     """`release` marks a run a person handed in from a release line: the run is the window's first slot and main's
-    scheduled nightlies before it are the rest, so the history says how the spec does on main."""
+    scheduled nightlies before it are the rest, so the history says how the spec does on main. `latest_platform_image`
+    is the Platform image found beside `latest_report`, which stands in for the download that reads it otherwise."""
     if run_id:
         target = fetch_run(repo, run_id)
         runs = [target, *list_runs(repo, workflow, count - 1, before=target["created_at"])]
@@ -487,7 +498,7 @@ def build(repo, workflow, count, run_id=None, latest_report=None, release=None):
     latest = dict(runs[0])
     latest["jobs"] = run_jobs(repo, latest["run_id"])
     latest["report_found"] = parsed[0] is not None
-    latest["platform_image"] = platform_image_of(repo, latest["run_id"])
+    latest["platform_image"] = latest_platform_image or platform_image_of(repo, latest["run_id"])
     if release:
         latest["release"] = release
     if parsed[0]:
@@ -523,12 +534,14 @@ def main():
     ap.add_argument("--release-branch", default="", help="the release branch of a release run; empty for a run on main")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
-    latest_report = None
+    latest_report, latest_platform_image = None, ""
     if args.latest_report:
         with open(args.latest_report) as f:
             latest_report = json.load(f)
+        latest_platform_image = platform_image_beside(args.latest_report)
     release = release_run(args.repo, args.release_ref or args.release_branch, args.release_branch) if args.release_branch else None
-    data = build(args.repo, args.workflow, args.runs, run_id=args.run_id, latest_report=latest_report, release=release)
+    data = build(args.repo, args.workflow, args.runs, run_id=args.run_id, latest_report=latest_report, release=release,
+                 latest_platform_image=latest_platform_image)
     with open(args.out, "w") as f:
         json.dump(data, f, indent=2)
     print(f"wrote {args.out}: {len(data['failures'])} failing specs", file=sys.stderr)
