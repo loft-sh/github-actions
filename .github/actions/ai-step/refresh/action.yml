@@ -16,6 +16,10 @@ inputs:
   github-app-repository:
     description: Single repository to scope the token to.
     required: true
+  allow-create:
+    description: Create the credential if missing, subject to the approved repository profile.
+    required: false
+    default: "false"
 runs:
   using: composite
   steps:
@@ -25,6 +29,7 @@ runs:
     - name: Refresh credential
       shell: bash
       env:
+        INPUT_ALLOW_CREATE: ${{ inputs.allow-create }}
         INPUT_VAULT_ID: ${{ inputs.vault-id }}
         INPUT_GITHUB_APP_ID: ${{ inputs.github-app-id }}
         INPUT_GITHUB_APP_INSTALLATION_ID: ${{ inputs.github-app-installation-id }}
