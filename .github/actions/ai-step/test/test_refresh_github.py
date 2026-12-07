@@ -4,6 +4,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import pytest
+
 spec = importlib.util.spec_from_file_location("refresh_github", Path(__file__).parents[1] / "src/refresh_github.py")
 refresh = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(refresh)
@@ -23,8 +25,31 @@ def test_renews_once_without_creating_session(monkeypatch):
     client.beta.sessions.create.assert_not_called()
 
 
-def test_failure_does_not_print_exception(monkeypatch, capsys):
-    monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(Anthropic=Mock(side_effect=ValueError("secret"))))
-    monkeypatch.setitem(sys.modules, "github_app", SimpleNamespace(GitHubCredential=Mock()))
+@pytest.mark.parametrize("stage", ["Anthropic client", "GitHubCredential build", "renew"])
+def test_failure_reports_stage_and_class_without_message(monkeypatch, capsys, stage):
+    failure = ValueError("secret body")
+    client = Mock(side_effect=failure if stage == "Anthropic client" else None)
+    credential = Mock()
+    credential.renew.side_effect = failure if stage == "renew" else None
+    factory = Mock(return_value=credential, side_effect=failure if stage == "GitHubCredential build" else None)
+    monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(Anthropic=client))
+    monkeypatch.setitem(sys.modules, "github_app", SimpleNamespace(GitHubCredential=factory))
     assert refresh.main() == 1
-    assert "secret" not in capsys.readouterr().err
+    assert capsys.readouterr().err == f"::error::GitHub MCP credential refresh failed at {stage}: ValueError\n"
+
+
+def test_wrapped_http_failure_reports_status_without_body(monkeypatch, capsys):
+    from urllib.error import HTTPError
+
+    def renew(**kwargs):
+        try:
+            raise HTTPError("https://secret", 403, "secret body", {}, None)
+        except HTTPError:
+            raise RuntimeError("wrapper secret") from None
+
+    credential = Mock()
+    credential.renew.side_effect = renew
+    monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(Anthropic=Mock()))
+    monkeypatch.setitem(sys.modules, "github_app", SimpleNamespace(GitHubCredential=Mock(return_value=credential)))
+    assert refresh.main() == 1
+    assert capsys.readouterr().err == "::error::GitHub MCP credential refresh failed at renew: HTTPError, HTTP status 403\n"
