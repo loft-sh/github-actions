@@ -223,14 +223,46 @@ def run_jobs(repo, run_id):
 DOWNLOAD_ERRORS = (subprocess.CalledProcessError, zipfile.BadZipFile, KeyError, ValueError)
 
 
-def download_report(repo, run_id):
+PLATFORM_IMAGE_FILE = "platform-image"  # next to report.json when the nightly records the image digest it tested
+
+
+def report_artifact_blob(repo, run_id):
+    """The bytes of the run's report artifact, None without one."""
     arts = gh_api(f"repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100")["artifacts"]
     match = [a for a in arts if a["name"] == report_artifact() and not a["expired"]]
-    if not match:
+    return gh_api(f"repos/{repo}/actions/artifacts/{match[0]['id']}/zip", binary=True) if match else None
+
+
+_PLATFORM_IMAGES = {}  # (repo, run id) -> the sidecar read along with the report, so the nightly is downloaded once
+
+
+def sidecar(zf, name):
+    return zf.read(name).decode("utf-8", "replace").strip() if name in zf.namelist() else ""
+
+
+def download_report(repo, run_id):
+    blob = report_artifact_blob(repo, run_id)
+    if blob is None:
         return None
-    blob = gh_api(f"repos/{repo}/actions/artifacts/{match[0]['id']}/zip", binary=True)
     with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+        _PLATFORM_IMAGES[(repo, run_id)] = sidecar(zf, PLATFORM_IMAGE_FILE)
         return json.loads(zf.read("report.json"))
+
+
+def download_platform_image(repo, run_id):
+    """The Platform image the nightly tested, from the `platform-image` file next to `report.json` in its report
+    artifact; "" when the repository's nightly records none. vcluster-pro resolves the mutable `:head` tag to a digest
+    up front, so a rerun handed that digest tests the same Platform build, and a regression in head cannot pass it."""
+    blob = report_artifact_blob(repo, run_id)
+    if blob is None:
+        return ""
+    with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+        return sidecar(zf, PLATFORM_IMAGE_FILE)
+
+
+def platform_image_of(repo, run_id):
+    """The Platform image read along with the run's report, "" when the report was not downloaded here or carried none."""
+    return _PLATFORM_IMAGES.get((repo, run_id), "")
 
 
 def full_name(spec):
@@ -455,6 +487,7 @@ def build(repo, workflow, count, run_id=None, latest_report=None, release=None):
     latest = dict(runs[0])
     latest["jobs"] = run_jobs(repo, latest["run_id"])
     latest["report_found"] = parsed[0] is not None
+    latest["platform_image"] = platform_image_of(repo, latest["run_id"])
     if release:
         latest["release"] = release
     if parsed[0]:

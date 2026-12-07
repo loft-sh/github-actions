@@ -419,6 +419,31 @@ class DownloadReportTest(unittest.TestCase):
             collect_nightly.download_report("r", 5)
         self.assertEqual(asked, ["repos/r/actions/artifacts/4/zip"], "the OSS suite's artifact, not the default")
 
+    def test_the_platform_image_is_the_sidecar_next_to_the_report_when_the_nightly_records_one(self):
+        digest = "ghcr.io/loft-sh/vcluster-platform@sha256:" + "b" * 64
+        with_it, without = io.BytesIO(), io.BytesIO()
+        with zipfile.ZipFile(with_it, "w") as zf:
+            zf.writestr("report.json", "[]")
+            zf.writestr("platform-image", digest + "\n")
+        with zipfile.ZipFile(without, "w") as zf:
+            zf.writestr("report.json", "[]")
+        blobs = {7: with_it.getvalue(), 8: without.getvalue()}
+
+        def fake_api(path, binary=False):
+            if path.endswith("/artifacts?per_page=100"):
+                run = int(path.split("/runs/")[1].split("/")[0])
+                return {"artifacts": [{"id": run, "name": "ginkgo-report", "expired": False}]} if run in blobs else {"artifacts": []}
+            return blobs[int(path.split("/artifacts/")[1].split("/")[0])]
+        with mock.patch.object(collect_nightly, "gh_api", fake_api):
+            self.assertEqual(collect_nightly.download_platform_image("r", 7), digest)
+            self.assertEqual(collect_nightly.download_platform_image("r", 8), "", "loft-enterprise's nightly records none")
+            self.assertEqual(collect_nightly.download_platform_image("r", 9), "", "no artifact, no image")
+            self.assertEqual(collect_nightly.platform_image_of("r", 7), "", "nothing read along with a report yet")
+            collect_nightly.download_report("r", 7)
+            collect_nightly.download_report("r", 8)
+        self.assertEqual((collect_nightly.platform_image_of("r", 7), collect_nightly.platform_image_of("r", 8)), (digest, ""),
+                         "the nightly is downloaded once: the sidecar is read along with the report")
+
     def test_reads_report_json_from_the_unexpired_artifact_zip(self):
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as zf:

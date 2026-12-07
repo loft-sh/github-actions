@@ -74,10 +74,11 @@ def arch_of(jobs):
     return ""
 
 
-def dispatch(repo, ref, group, head_sha, marker, focus=None, arch=""):
+def dispatch(repo, ref, group, head_sha, marker, focus=None, arch="", platform_image=""):
     """One run of the group's label filter at `head_sha`; the focus defaults to the group's specs, "" runs the whole
     feature. A group with `repeat` runs its specs that many extra times within the run. `arch` pins the runner to
-    the one the nightly used; without it the e2e workflow picks its default."""
+    the one the nightly used, and `platform_image` the Platform build, where the e2e workflow takes them; without
+    them it picks its defaults."""
     extra = optional_inputs()
     if "run-label" not in extra:
         raise RuntimeError(NO_RUN_LABEL)
@@ -90,7 +91,8 @@ def dispatch(repo, ref, group, head_sha, marker, focus=None, arch=""):
        *(["-f", "use-license-server=true"] if "use-license-server" in extra else []),
        "-f", f"concurrency-key={marker}",
        "-f", f"run-label={marker}",
-       *(["-f", f"arch={arch}"] if arch and "arch" in extra else []))
+       *(["-f", f"arch={arch}"] if arch and "arch" in extra else []),
+       *(["-f", f"platform-image={platform_image}"] if platform_image and "platform-image" in extra else []))
 
 
 def dispatched_runs(repo, since_iso):
@@ -176,14 +178,14 @@ def wait_for(group, base_minutes):
     return base_minutes + REPEAT_WAIT_MINUTES * int(group.get("repeat") or 0)
 
 
-def rerun(repo, ref, group, head_sha, marker_id, runs, wait_minutes, now=None, arch=""):
+def rerun(repo, ref, group, head_sha, marker_id, runs, wait_minutes, now=None, arch="", platform_image=""):
     """`marker_id` names the runs in their titles and concurrency keys: the nightly's run id, or the ticket's id."""
     now = now or time.time
     marker_base = f"flake-autopilot-{marker_id}-{slug(group['label'])}"
     since = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
     markers = {n: f"{marker_base}-r{n}" for n in range(1, runs + 1)}
     for marker in markers.values():
-        dispatch(repo, ref, group, head_sha, marker, arch=arch)
+        dispatch(repo, ref, group, head_sha, marker, arch=arch, platform_image=platform_image)
     run_ids = find_runs(repo, markers, since, now() + FIND_MINUTES * 60)
     found = {n: rid for n, rid in run_ids.items() if rid}
     results = wait_runs(repo, found, since, now() + wait_minutes * 60)
@@ -248,7 +250,7 @@ def main():
                   "reason": group.get("rerun_reason", "history already decides")}
     else:
         try:
-            result = rerun(args.repo, args.ref, group, latest["head_sha"], nightly.get("rerun_marker") or latest["run_id"], runs, wait_for(group, args.wait_min), arch=arch_of(latest.get("jobs")))
+            result = rerun(args.repo, args.ref, group, latest["head_sha"], nightly.get("rerun_marker") or latest["run_id"], runs, wait_for(group, args.wait_min), arch=arch_of(latest.get("jobs")), platform_image=latest.get("platform_image") or "")
             result["reason"] = group.get("rerun_reason", "")
         except Exception as e:  # noqa: BLE001 - a failed rerun must not stop the agent
             print(f"::warning::reruns for {group['label']} failed: {e}", file=sys.stderr)
