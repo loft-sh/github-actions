@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 from agent_input import known_for, clean, excerpt_for
-from collect_nightly import gh_api, redact, repo_name, write_output
+from collect_nightly import gh_api, redact, repo_name, test_roots, write_output
 from select_groups import MESSAGE_LIMIT
 from verify_fix import BUILD_FAILED_NOTE as BUILD_FAILED, pr_files
 
@@ -135,6 +135,7 @@ def build(verify, files, log_lines_of=run_log_lines, job_lines_of=job_log_lines,
         "mode": "revise",
         "known": {name: known_for(known, name) for name in sorted(set(verify.get("targets") or []) | {n for r in runs for n in (r.get("targets") or {})})},
         "repo": repo,
+        "test_roots": list(test_roots()),
         "round": verify["round"],
         "filter": verify["filter"],
         "pr": {"number": verify["pr"], "url": verify["url"], "branch": verify["branch"], "head_sha": verify["head_sha"],

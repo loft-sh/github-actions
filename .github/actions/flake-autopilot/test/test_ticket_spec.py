@@ -123,6 +123,22 @@ class CandidatesTest(unittest.TestCase):
         c = candidates(ticket("In `e2e/test_storage_v1/test_access_key_metrics_scope.go`, at `e2e/test_storage_v1/test_access_key_metrics_scope.go:544`"))
         self.assertEqual([x for x in c if x["kind"] == "file"], [{"text": METRICS_FILE, "kind": "file", "line": 544}])
 
+    def test_a_file_under_another_test_root_or_a_reported_path_is_the_file_the_catalog_has(self):
+        staged = "staging/github.com/loft-sh/vcluster/e2e/test_coredns/coredns.go"
+        reported = "vendor/github.com/loft-sh/vcluster/e2e/test_coredns/coredns.go"
+        runner = f"/home/runner/work{ticket_spec.RUNNER_PATH_MARKER}{reported}"
+        desc = f"Fails in `{reported}:42` (the tree is {staged}; the report says {runner}:42)"
+        self.assertEqual([x for x in candidates(ticket(desc)) if x["kind"] == "file"], [],
+                         "with the loft-enterprise defaults neither path is a test file here")
+        with mock.patch.dict(os.environ, {"FLAKE_AUTOPILOT_TEST_ROOTS": "e2e/,staging/github.com/loft-sh/vcluster/e2e/",
+                                          "FLAKE_AUTOPILOT_PATH_MAP": "vendor/github.com/loft-sh/vcluster/=staging/github.com/loft-sh/vcluster/"}):
+            self.assertEqual([x for x in candidates(ticket(desc)) if x["kind"] == "file"], [{"text": staged, "kind": "file", "line": 42}],
+                             "the reported path, the staged path and the runner path are one candidate, the path the catalog names")
+            catalog = {"window": CATALOG["window"], "specs": {"CoreDNS resolves the host": spec(staged, 40), "CoreDNS resolves itself": spec(staged, 80)}}
+            r = resolve(ticket(f"Fails in `{reported}:42`"), catalog)
+            self.assertEqual((r["status"], r["matched_by"], r["spec"]["full_name"]), ("one", "file", "CoreDNS resolves the host"),
+                             "Piotr on github-actions#434: a vcluster-pro ticket with the vendor path found no file candidate")
+
     def test_short_quotes_and_label_lists_are_no_candidates(self):
         c = candidates(ticket('The VCI reports "Pending" and labels "core, pr, e2e" while "vCluster seems to be offline" shows'))
         self.assertEqual([x["text"] for x in c if x["kind"] == "quoted"], ["vCluster seems to be offline"])

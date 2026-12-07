@@ -43,7 +43,7 @@ on:
         default: "e2e-ginkgo-nightly.yaml"
         type: string
       report-artifact:
-        description: "Name of the Ginkgo report artifact the nightly uploads"
+        description: "Name of the Ginkgo report artifact the nightly uploads. A `platform-image` file next to `report.json` in it, when the nightly records one, is the Platform image the reruns and the verification install"
         required: false
         default: "ginkgo-report"
         type: string
@@ -71,6 +71,16 @@ on:
         description: "Path of the flake lint script in the repository"
         required: false
         default: "hack/flake-lint.sh"
+        type: string
+      test-roots:
+        description: "Comma-separated directories a flake fix may change, each a prefix of a file path, for example e2e/,staging/github.com/loft-sh/vcluster/e2e/"
+        required: false
+        default: "e2e/"
+        type: string
+      path-map:
+        description: "Comma-separated from=to prefix pairs that turn a path the report prints into the path the tree has, for example vendor/github.com/loft-sh/vcluster/=staging/github.com/loft-sh/vcluster/"
+        required: false
+        default: ""
         type: string
       release-branches:
         description: "Comma-separated release branches whose nightlies can be triaged"
@@ -146,6 +156,8 @@ env:
   FLAKE_AUTOPILOT_IGNORED_LABELS: ${{ inputs.ignored-labels }}
   FLAKE_AUTOPILOT_IGNORED_LABEL_PREFIXES: ${{ inputs.ignored-label-prefixes }}
   FLAKE_AUTOPILOT_LINT: ${{ inputs.lint }}
+  FLAKE_AUTOPILOT_TEST_ROOTS: ${{ inputs.test-roots }}
+  FLAKE_AUTOPILOT_PATH_MAP: ${{ inputs.path-map }}
 
 concurrency:
   group: flake-autopilot-${{ inputs.issue-id || inputs.run-id || inputs.ref || github.event.workflow_run.id }}

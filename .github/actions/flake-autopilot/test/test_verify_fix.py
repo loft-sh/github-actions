@@ -65,7 +65,8 @@ class SettingsTest(unittest.TestCase):
         expected = {"FLAKE_AUTOPILOT_NIGHTLY_WORKFLOW": "E2E Ginkgo nightly tests", "FLAKE_AUTOPILOT_NIGHTLY_WORKFLOW_FILE": "e2e-ginkgo-nightly.yaml",
                     "FLAKE_AUTOPILOT_REPORT_ARTIFACT": collect_nightly.REPORT_ARTIFACT, "FLAKE_AUTOPILOT_E2E_WORKFLOW": rerun_specs.WORKFLOW,
                     "FLAKE_AUTOPILOT_E2E_OPTIONAL_INPUTS": rerun_specs.OPTIONAL_INPUTS, "FLAKE_AUTOPILOT_IGNORED_LABELS": "",
-                    "FLAKE_AUTOPILOT_IGNORED_LABEL_PREFIXES": "", "FLAKE_AUTOPILOT_LINT": "hack/flake-lint.sh"}
+                    "FLAKE_AUTOPILOT_IGNORED_LABEL_PREFIXES": "", "FLAKE_AUTOPILOT_LINT": "hack/flake-lint.sh",
+                    "FLAKE_AUTOPILOT_TEST_ROOTS": "e2e/", "FLAKE_AUTOPILOT_PATH_MAP": ""}
         for name in ("flake-autopilot.yaml", "flake-autopilot-verify.yaml"):
             with open(os.path.join(WORKFLOWS, name)) as f:
                 text = f.read()
@@ -560,9 +561,26 @@ class RunsAndChecksTest(unittest.TestCase):
         self.assertEqual(len(dispatched), 3)
         for i, (args, kwargs) in enumerate(dispatched, 1):
             repo, ref, group, head_sha, marker = args
-            self.assertEqual((ref, group["filter"], head_sha, marker, kwargs), ("main", "feature: containsAny deletion", PR["sha"], f"flake-autopilot-verify-42-r2-{i}", {"focus": ""}),
+            self.assertEqual((ref, group["filter"], head_sha, marker, kwargs), ("main", "feature: containsAny deletion", PR["sha"], f"flake-autopilot-verify-42-r2-{i}", {"focus": "", "platform_image": ""}),
                              "the workflow file comes from main, never from a branch the bot can push to; head-sha pins the code under test")
         self.assertEqual([(r["n"], r["id"], r["passed"], r["failed"], r["note"]) for r in runs], [(1, 101, 1, {}, ""), (2, 102, 1, {}, ""), (3, 103, 1, {}, "")])
+
+    def test_the_feature_runs_test_the_platform_build_the_nightly_tested(self):
+        digest = "ghcr.io/loft-sh/vcluster-platform@sha256:" + "c" * 64
+        asked, dispatched = [], []
+        body = "Opened by the flake fixer bot after nightly run [42538087111](https://github.com/loft-sh/loft-enterprise/actions/runs/42538087111).\n\n## Spec\n`a`"
+        with mock.patch.object(verify_fix, "download_platform_image", lambda repo, run_id: asked.append((repo, run_id)) or digest):
+            self.assertEqual(verify_fix.nightly_platform_image(REPO, body), digest)
+            self.assertEqual(verify_fix.nightly_platform_image(REPO, "no run named"), "")
+        self.assertEqual(asked, [(REPO, 42538087111)], "the nightly the PR body names, read once")
+        with mock.patch.object(verify_fix, "download_platform_image", side_effect=RuntimeError("gh api failed")), mock.patch("sys.stderr"):
+            self.assertEqual(verify_fix.nightly_platform_image(REPO, body), "", "a failed read is a warning: the digest is a wish for the runs, not a condition of the verification")
+        with mock.patch.object(verify_fix, "dispatch", lambda *a, **k: dispatched.append(k.get("platform_image"))), \
+                mock.patch.object(verify_fix, "find_runs", lambda repo, markers, since, deadline: {n: 100 + n for n in markers}), \
+                mock.patch.object(verify_fix, "wait_runs", lambda repo, ids, since, deadline: {n: {"id": rid, "status": "completed", "conclusion": "success", "html_url": f"https://x/runs/{rid}"} for n, rid in ids.items()}), \
+                mock.patch.object(verify_fix, "download_report", lambda repo, rid: []):
+            feature_runs(REPO, dict(PR, platform_image=digest), "feature: containsAny deletion", 2, 1, 10)
+        self.assertEqual(dispatched, [digest, digest], "every whole-feature run of the fix installs the build the nightly failed on")
 
     def test_a_second_attempt_dispatches_only_the_named_runs_under_the_again_marker(self):
         dispatched = []
@@ -791,6 +809,13 @@ class VerifyMainTest(unittest.TestCase):
         self.assertEqual((code, saved["verdict"]), (1, "blocked"))
         self.assertEqual([c[:2] for c in calls], [("pr", "edit"), ("pr", "comment")])
         self.assertIn("files outside `e2e/`: `.github/scripts/flake-autopilot/agent_result.py`", calls[-1][-1])
+
+    def test_the_test_roots_decide_which_files_are_outside(self):
+        with mock.patch.dict(os.environ, {"FLAKE_AUTOPILOT_TEST_ROOTS": "e2e/,staging/github.com/loft-sh/vcluster/e2e/"}):
+            code, calls, saved, _ = self.main_with([], [], files=("e2e/x.go", "staging/github.com/loft-sh/vcluster/e2e/y.go", "vendor/github.com/loft-sh/vcluster/e2e/z.go"))
+        self.assertEqual((code, saved["verdict"]), (1, "blocked"))
+        self.assertIn("files outside `e2e/` or `staging/github.com/loft-sh/vcluster/e2e/`: `vendor/github.com/loft-sh/vcluster/e2e/z.go`", calls[-1][-1],
+                      "the staged OSS test is inside the vcluster-pro roots, the vendor symlink is not")
 
     def test_failed_before_the_last_round_exits_zero_and_in_the_last_round_or_blocked_exits_one(self):
         code, calls, saved, _ = self.main_with([run(1, failed={"Deletion blocks": "boom"}), run(2), run(3)], [check()])

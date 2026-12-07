@@ -41,6 +41,17 @@ class PromptTest(unittest.TestCase):
 
 
 class BuildTest(unittest.TestCase):
+    def test_the_revision_carries_the_test_roots_the_fix_was_given(self):
+        def log_lines_of(repo, run_id):
+            return BUILD_LOG if run_id == 103 else LOG
+
+        def job_lines_of(repo, job_id):
+            return []
+        self.assertEqual(build(VERIFY, ["e2e/test_deletion.go"], log_lines_of, job_lines_of)["test_roots"], ["e2e/"])
+        with mock.patch.dict(os.environ, {"FLAKE_AUTOPILOT_TEST_ROOTS": "e2e/,staging/github.com/loft-sh/vcluster/e2e/"}):
+            self.assertEqual(build(VERIFY, ["e2e/test_deletion.go"], log_lines_of, job_lines_of)["test_roots"], ["e2e/", "staging/github.com/loft-sh/vcluster/e2e/"],
+                             "Piotr on github-actions#434: the fixer keeps its files under the same roots in a revision")
+
     def test_each_failed_spec_gets_one_excerpt_for_the_round_and_a_repeat_points_at_it(self):
         fetched_runs, fetched_jobs = [], []
 

@@ -12,9 +12,10 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 from datetime import datetime, timezone
 
-from collect_nightly import DOWNLOAD_ERRORS, FAIL_STATES, download_report, parse_report, redact, setting, write_output
+from collect_nightly import DOWNLOAD_ERRORS, FAIL_STATES, download_platform_image, download_report, parse_report, redact, setting, test_roots, write_output
 from known_issues import MAX_KEY, failure_core, stamped_specs
 from rerun_specs import FIND_MINUTES, dispatch, e2e_workflow, find_runs, gh, gh_api, wait_runs
 from slack_thread import said
@@ -354,6 +355,19 @@ def fix_failed(runs):
     return any(run_needs_the_agent(r) and not unrelated_only(r) and not lost_setup(r) for r in runs)
 
 
+def nightly_platform_image(repo, body):
+    """The Platform image of the nightly the PR body names, "" when the body names no run, the nightly recorded none, or
+    the read fails: the digest is a wish for the runs, not a condition of the verification."""
+    m = RUN_ID.search(body or "")
+    if not m:
+        return ""
+    try:
+        return download_platform_image(repo, int(m.group(1)))
+    except (RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError, zipfile.BadZipFile) as e:
+        print(f"::warning::could not read the platform image of nightly run {m.group(1)}: {e}", file=sys.stderr)
+        return ""
+
+
 def feature_runs(repo, pr, label_filter, runs, round_no, wait_minutes, now=None, targets=(), again=False, errors=None):
     """`runs` dispatches of the whole feature at the PR head, each on its own fresh cluster, and what each one did.
     `runs` is a count, or the numbers of the runs to dispatch again (`again`), named so in the Actions list."""
@@ -363,7 +377,7 @@ def feature_runs(repo, pr, label_filter, runs, round_no, wait_minutes, now=None,
     numbers = list(runs) if isinstance(runs, (list, tuple, set)) else range(1, runs + 1)
     markers = {n: f"flake-autopilot-verify-{pr['number']}-r{round_no}-{n}" + ("-again" if again else "") for n in numbers}
     for marker in markers.values():  # the workflow file comes from main; head-sha pins the code under test to the PR head
-        dispatch(repo, "main", group, pr["sha"], marker, focus="")
+        dispatch(repo, "main", group, pr["sha"], marker, focus="", platform_image=pr.get("platform_image") or "")
     run_ids = find_runs(repo, markers, since, now() + FIND_MINUTES * 60)
     found = {n: rid for n, rid in run_ids.items() if rid}
     results = wait_runs(repo, found, since, now() + wait_minutes * 60)
@@ -853,9 +867,11 @@ def verify(args):
         finish(args, result)
         return exit_code(result, last_round)
     files = pr_files(args.repo, pr["number"])
-    outside = [f for f in files if not f.startswith("e2e/")]
-    if outside:  # a bot commit outside e2e/ would run with the Ginkgo workflow's credentials; a person decides
-        result = {**base, "files": files, "verdict": "blocked", "reason": "files outside `e2e/`: " + ", ".join(f"`{f}`" for f in outside[:8])}
+    roots = test_roots()
+    outside = [f for f in files if not f.startswith(roots)]
+    if outside:  # a bot commit outside the test roots would run with the Ginkgo workflow's credentials; a person decides
+        where = " or ".join(f"`{r}`" for r in roots)
+        result = {**base, "files": files, "verdict": "blocked", "reason": f"files outside {where}: " + ", ".join(f"`{f}`" for f in outside[:8])}
         record(args, pr, result, last_round)
         finish(args, result)
         return exit_code(result, last_round)
@@ -876,6 +892,7 @@ def verify(args):
     try:
         dispatched = time.time()
         errors = nightly_errors(pr["body"])
+        pr["platform_image"] = nightly_platform_image(args.repo, pr["body"])
         runs = feature_runs(args.repo, pr, args.filter, args.runs, args.round, args.wait_min, targets=targets, errors=errors)
         took = time.time() - dispatched
         own = {r["id"] for r in runs if r["id"]}

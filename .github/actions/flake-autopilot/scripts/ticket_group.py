@@ -24,9 +24,31 @@ EVIDENCE_REPEAT = 1
 MIN_PASSES_SINCE_FIX = 3
 MIN_PASSES_ON_A_GUESS = 10
 EVIDENCE_REASON = "no failure in the window: {runs} runs at main's head, {passes} passes each, say whether it still fails"
-OTHER_REPO = re.compile(r"(?i)vcluster-pro|github\.com/loft-sh/vcluster/")
-OTHER_REPO_RUN = re.compile(r"github\.com/loft-sh/(?:vcluster|vcluster-pro)/actions/runs/|(?<![\w/])test/e2e_")
-NOT_COVERED = {"verdict": "not-covered", "reason": "the ticket is about another repository's tests; only the loft-enterprise nightly is covered for now"}
+REPO_MARKS = {name: rf"https?://github\.com/loft-sh/{name}/" for name in ("loft-enterprise", "vcluster", "vcluster-pro")}
+RUN_URL = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/actions/runs/")
+OSS_TEST_PATH = re.compile(r"(?<![\w/])test/e2e_")
+
+
+def other_repository_run(text, repo):
+    """Whether the ticket points at another repository's run: a run URL of one, or the OSS repository's `test/e2e_`
+    path from anywhere but the vcluster repositories."""
+    if any(m.group(1).lower() != repo.lower() for m in RUN_URL.finditer(text)):
+        return True
+    return OSS_TEST_PATH.search(text) is not None and repo.rsplit("/", 1)[-1].lower() not in ("vcluster", "vcluster-pro")
+
+
+def mentions_other_repository(text, repo):
+    """Whether the ticket links to one of the other repositories the autopilot knows, for a ticket that names no spec
+    here. Only a GitHub link counts: a local path that contains a repository's name, such as vcluster-pro's staged OSS
+    tree under `staging/github.com/loft-sh/vcluster/`, is this repository's."""
+    marks = [p for name, p in REPO_MARKS.items() if name != repo.rsplit("/", 1)[-1].lower()]
+    return bool(marks) and re.search("(?i)" + "|".join(marks), text) is not None
+
+
+def not_covered(repo):
+    return {"verdict": "not-covered", "reason": f"the ticket is about another repository's tests; only the {repo} nightly is covered"}
+
+
 PR_STATUS = re.compile(r"\A\s*<!-- flake-autopilot-status -->\s*>[^\n]*?\*\*Status:\*\*(.*?)<!-- /flake-autopilot-status -->", re.S)
 MAX_STATUS_CHARS = 300
 MAX_QUIET_MATCHES = 8
@@ -191,11 +213,11 @@ def verdict_of(result, prs, root, repo, fixes=None):
     nights = len(result["window"])
     t = result["ticket"]
     text = (t.get("title") or "") + "\n" + (t.get("description") or "")
-    if OTHER_REPO_RUN.search(text):
-        return dict(NOT_COVERED)
+    if other_repository_run(text, repo):
+        return not_covered(repo)
     if result["status"] == "none":
-        if OTHER_REPO.search(text):
-            return dict(NOT_COVERED)
+        if mentions_other_repository(text, repo):
+            return not_covered(repo)
         return {"verdict": "not-found", "reason": f"nothing in the ticket names a spec of the last {nights} nightlies"}
     if result["status"] == "many":
         quiet = quiet_matches(result["matches"], result["window"])

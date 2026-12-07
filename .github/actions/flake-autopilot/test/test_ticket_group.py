@@ -363,11 +363,31 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(verdict_of(r, [], ".", "o/r", fixes=[])["verdict"], "not-covered")
         r["ticket"]["description"] = "nothing useful"
         self.assertEqual(verdict_of(r, [], ".", "o/r", fixes=[])["verdict"], "not-found")
+        r["ticket"]["description"] = "Flaky E2E spec in `vcluster-pro`"
+        self.assertEqual(verdict_of(r, [], ".", "o/r", fixes=[])["verdict"], "not-found", "only a link to the other repository says the ticket is about it")
         r["ticket"]["description"] = "Spec at `test/e2e_snapshot/test_snapshot_hosting.go:210` fails"
         self.assertEqual(verdict_of(r, [], ".", "o/r", fixes=[])["verdict"], "not-covered", "a test/e2e_ path alone names the other repository")
         matched = result()
         matched["ticket"]["description"] = "Spec `Alpha does the thing` at `test/e2e_snapshot/test_snapshot_hosting.go:210` fails"
         self.assertEqual(verdict_of(matched, [], ".", "o/r", fixes=[])["verdict"], "not-covered", "the other repository's path wins over a name that also exists here")
+
+    def test_another_repository_is_the_one_the_run_does_not_work_in(self):
+        r = result()
+        r["ticket"]["description"] = "Run: https://github.com/loft-sh/vcluster-pro/actions/runs/18792025981\nSpec `Alpha does the thing` at `test/e2e_snapshot/test_snapshot_hosting.go:210`"
+        self.assertNotEqual(verdict_of(r, [], ".", "loft-sh/vcluster-pro", fixes=[])["verdict"], "not-covered", "a vcluster-pro run and an OSS test path are this repository's when the run works in vcluster-pro")
+        r["ticket"]["description"] = "Run: https://github.com/loft-sh/loft-enterprise/actions/runs/18792025981\nSpec `Alpha does the thing`"
+        v = verdict_of(r, [], ".", "loft-sh/vcluster-pro", fixes=[])
+        self.assertEqual((v["verdict"], v["reason"]), ("not-covered", "the ticket is about another repository's tests; only the loft-sh/vcluster-pro nightly is covered"))
+        none = result("none")
+        none["ticket"]["description"] = "Flaky E2E spec in `vcluster-pro`"
+        self.assertEqual(verdict_of(none, [], ".", "loft-sh/vcluster-pro", fixes=[])["verdict"], "not-found", "its own name is no other repository")
+        none["ticket"]["description"] = "See https://github.com/loft-sh/loft-enterprise/blob/main/e2e/x.go"
+        self.assertEqual(verdict_of(none, [], ".", "loft-sh/vcluster-pro", fixes=[])["verdict"], "not-covered")
+        none["ticket"]["description"] = "Fails in `staging/github.com/loft-sh/vcluster/e2e/test_coredns/coredns.go`, reported as `vendor/github.com/loft-sh/vcluster/e2e/test_coredns/coredns.go`"
+        self.assertEqual(verdict_of(none, [], ".", "loft-sh/vcluster-pro", fixes=[])["verdict"], "not-found",
+                         "a local path that contains a repository's name is no link to it: the staged OSS tree is this nightly's own")
+        none["ticket"]["description"] = "Flaky E2E spec in `loft-enterprise`, see github.com/loft-sh/loft-enterprise"
+        self.assertEqual(verdict_of(none, [], ".", "loft-sh/vcluster-pro", fixes=[])["verdict"], "not-found", "a bare name or a bare host is no link either")
 
     def test_another_repository_run_wins_over_a_matching_spec_name(self):
         r = result()

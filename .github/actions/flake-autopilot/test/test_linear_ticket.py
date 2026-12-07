@@ -169,7 +169,7 @@ class AnswerTest(unittest.TestCase):
                             "- **Why:** the [nightly of 2026-11-19](https://x/runs/100) reports it pending, marked not to run (`PIt`, `PDescribe` or `Pending`)" + FOOT),
             "ambiguous": (dict(spec=None, matches=[f"Alpha {i}" for i in range(12)]), "**I could not tell which test this ticket is about. 12 tests match:**\n\n- `Alpha 0`\n"),
             "not-found": (dict(spec=None), "**I could not match this ticket to a test in the nightly reports.**" + NEXT + "Add a line `Spec: <full test name>`"),
-            "not-covered": (dict(spec=None), "**This ticket is about a vcluster or vcluster-pro test. I only cover the loft-enterprise nightly for now.**" + FOOT),
+            "not-covered": (dict(spec=None), "**This ticket is about another repository's test. I only cover the nightly of the repository I run in.**" + FOOT),
         }
         for name, (extra, want) in cases.items():
             body, state = answer(verdict(name, **extra), WHO, RUN, "o/r")

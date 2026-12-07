@@ -134,6 +134,13 @@ class SyntheticLogTest(unittest.TestCase):
         self.assertTrue(text.startswith(full[:10]) and text.endswith(full[-30:]), "the head and the tail stay, the middle goes")
         self.assertLess(len(text), 80)
 
+    def test_the_input_names_the_roots_a_fix_may_change(self):
+        group = {"label": "g", "specs": [{"full_name": "S x", "leaf": "x"}]}
+        nightly = {"latest_run": {}, "window": [], "failures": []}
+        self.assertEqual(build(group, nightly, "")["test_roots"], ["e2e/"])
+        with mock.patch.dict(os.environ, {"FLAKE_AUTOPILOT_TEST_ROOTS": "e2e/,staging/github.com/loft-sh/vcluster/e2e/"}):
+            self.assertEqual(build(group, nightly, "")["test_roots"], ["e2e/", "staging/github.com/loft-sh/vcluster/e2e/"])
+
     def test_report_entries_share_a_budget_and_keep_their_tails(self):
         entries = [{"name": "pods", "text": "p" * 10}, {"name": "logs", "text": "x" * 900 + "END"}]
         group = {"label": "g", "specs": [{"full_name": "S x", "leaf": "x"}, {"full_name": "S y", "leaf": "y"}]}
