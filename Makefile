@@ -228,7 +228,8 @@ test-repository-dispatch: ## run repository-dispatch bats tests
 test-parse-label-filter: ## run parse-label-filter bats tests
 	bats $(ACTIONS_DIR)/parse-label-filter/test
 
-test-comment-triggered-check: ## run comment-triggered-check bats tests
+test-comment-triggered-check: ## run comment-triggered-check unit and bats tests
+	cd $(ACTIONS_DIR)/comment-triggered-check/src/labelfilter && go test ./...
 	bats $(ACTIONS_DIR)/comment-triggered-check/test
 
 test-conflict-check: ## run conflict-check bats tests
