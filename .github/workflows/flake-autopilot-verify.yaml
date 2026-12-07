@@ -32,7 +32,7 @@ on:
         default: "e2e-ginkgo-nightly.yaml"
         type: string
       report-artifact:
-        description: "Name of the Ginkgo report artifact the nightly uploads"
+        description: "Name of the Ginkgo report artifact the nightly uploads. A `platform-image` file next to `report.json` in it, when the nightly records one, is the Platform image the reruns and the verification install"
         required: false
         default: "ginkgo-report"
         type: string
