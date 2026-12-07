@@ -19,7 +19,7 @@ def test_renews_once_without_creating_session(monkeypatch):
     for name, value in {"INPUT_VAULT_ID": "vault", "INPUT_GITHUB_APP_ID": "123", "INPUT_GITHUB_APP_INSTALLATION_ID": "456", "INPUT_GITHUB_APP_PRIVATE_KEY": "key", "INPUT_GITHUB_APP_REPOSITORY": "owner/repo"}.items():
         monkeypatch.setenv(name, value)
     assert refresh.main() == 0
-    factory.assert_called_once_with(client, "vault", "123", "456", "key", "owner/repo")
+    factory.assert_called_once_with(client, "vault", "123", "456", "key", "owner/repo", allow_create=False)
     credential.renew.assert_called_once_with(force=True)
     client.beta.sessions.create.assert_not_called()
 

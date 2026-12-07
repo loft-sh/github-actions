@@ -42,6 +42,9 @@ def setup(monkeypatch):
 def test_repository_and_vault_pairs_allow_mint(setup, monkeypatch, repository, vault_name):
     instance, _, minter, _ = setup
     instance.repository = repository
+    if repository.endswith("vcluster-pro"):
+        instance.vault_id = "vlt_011Chn1FjevqD7oQqP4Ju1tP"
+        monkeypatch.setitem(app.APPROVED_PROFILES, repository, dict(app.PERMISSIONS))
     monkeypatch.setenv("GITHUB_REPOSITORY", repository)
     instance.client.beta.vaults.retrieve.return_value = Obj(display_name=vault_name)
     instance.renew(force=True)
@@ -108,7 +111,6 @@ def test_short_lifetime_never_updates(setup):
     minter.side_effect = lambda *args: ("token", now[0] + 300)
     with pytest.raises(app.AppError, match="lifetime"):
         instance.renew(force=True)
-    api.list.assert_not_called()
     api.update.assert_not_called()
 
 
@@ -139,10 +141,11 @@ def test_missing_write_only_url_matches_unique_known_name(setup):
 
 def test_expiry_is_checked_again_immediately_before_update(setup):
     instance, api, _, now = setup
-    def delayed_list(*args, **kwargs):
+    def expiring_mint(*args):
+        expiry = now[0] + 3600
         now[0] += 3301
-        return [credential()]
-    api.list.side_effect = delayed_list
+        return "token", expiry
+    app.mint.side_effect = expiring_mint
     with pytest.raises(app.AppError, match="lifetime"):
         instance.renew(force=True)
     api.update.assert_not_called()
@@ -191,3 +194,61 @@ def test_mint_requests_and_verifies_exact_repository_and_permissions(monkeypatch
     response["permissions"] = {**app.PERMISSIONS, "issues": "write"}
     with pytest.raises(app.AppError):
         app.mint("123", "456", "key", "loft-sh/loft-enterprise")
+
+
+def test_unapproved_pro_profile_stops_before_mint(setup, monkeypatch):
+    instance, api, minter, _ = setup
+    instance.repository = "loft-sh/vcluster-pro"
+    instance.vault_id = "vlt_011Chn1FjevqD7oQqP4Ju1tP"
+    monkeypatch.setenv("GITHUB_REPOSITORY", instance.repository)
+    instance.client.beta.vaults.retrieve.return_value = Obj(display_name="qa-team-flake-fixer-vcluster-pro")
+    with pytest.raises(app.ProfileError):
+        instance.renew(force=True)
+    minter.assert_not_called()
+    api.create.assert_not_called()
+
+
+def enable_pro(instance, monkeypatch):
+    instance.repository = "loft-sh/vcluster-pro"
+    instance.vault_id = "vlt_011Chn1FjevqD7oQqP4Ju1tP"
+    monkeypatch.setenv("GITHUB_REPOSITORY", instance.repository)
+    monkeypatch.setitem(app.APPROVED_PROFILES, instance.repository, dict(app.PERMISSIONS))
+    instance.client.beta.vaults.retrieve.return_value = Obj(display_name="qa-team-flake-fixer-vcluster-pro")
+
+
+def test_create_then_update_and_ignore_archived(setup, monkeypatch):
+    instance, api, _, _ = setup
+    enable_pro(instance, monkeypatch)
+    instance.allow_create = True
+    archived = credential()
+    archived.archived_at = "2026-01-01"
+    api.list.side_effect = [[archived], [credential()]]
+    instance.renew(force=True)
+    api.create.assert_called_once_with(instance.vault_id, display_name="github-pr-writer", auth={"type": "static_bearer", "token": "secret-token", "mcp_server_url": app.URL})
+    instance.renew(force=True)
+    api.update.assert_called_once()
+
+
+def test_create_conflict_requires_unique_exact_credential(setup, monkeypatch):
+    instance, api, _, _ = setup
+    enable_pro(instance, monkeypatch)
+    instance.allow_create = True
+    api.list.side_effect = [[], [credential()]]
+    error = RuntimeError("secret")
+    error.status_code = 409
+    api.create.side_effect = error
+    instance.renew(force=True)
+    api.update.assert_called_once()
+
+
+def test_create_conflict_rejects_mismatch(setup, monkeypatch):
+    instance, api, _, _ = setup
+    enable_pro(instance, monkeypatch)
+    instance.allow_create = True
+    api.list.side_effect = [[], [credential("other")]]
+    error = RuntimeError("secret")
+    error.status_code = 409
+    api.create.side_effect = error
+    with pytest.raises(app.AppError):
+        instance.renew(force=True)
+    api.update.assert_not_called()
