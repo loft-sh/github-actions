@@ -3,11 +3,12 @@
 import os
 import sys
 
+from github_app import GitHubCredential, PairingError
+
 
 def main():
     try:
         from anthropic import Anthropic
-        from github_app import GitHubCredential
 
         client = Anthropic(default_headers={"anthropic-beta": "managed-agents-2026-04-01"})
         credential = GitHubCredential(
@@ -18,6 +19,9 @@ def main():
             os.environ.get("INPUT_GITHUB_APP_REPOSITORY", ""),
         )
         credential.renew(force=True)
+    except PairingError as error:
+        print(f"::error::{error}", file=sys.stderr)
+        return 1
     except Exception:
         # SDK and API errors can contain credentials. Never print their details.
         print("::error::GitHub MCP credential refresh failed", file=sys.stderr)

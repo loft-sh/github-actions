@@ -22,16 +22,58 @@ def credential(name="github-pr-writer", url=app.URL, kind="static_bearer"):
 
 @pytest.fixture
 def setup(monkeypatch):
+    monkeypatch.setenv("GITHUB_REPOSITORY", "loft-sh/loft-enterprise")
     now = [1000.0]
     monkeypatch.setattr(app.time, "time", lambda: now[0])
     minter = Mock(side_effect=lambda *args: ("secret-token", now[0] + 3600))
     monkeypatch.setattr(app, "mint", minter)
     api = Obj(list=Mock(return_value=[credential(), credential("linear", "https://mcp.linear.app/mcp", "mcp_oauth")]),
               update=Mock(), create=Mock())
-    client = Obj(beta=Obj(vaults=Obj(credentials=api)))
+    client = Obj(beta=Obj(vaults=Obj(credentials=api, retrieve=Mock(return_value=Obj(display_name="qa-team-flake-fixer")))))
     client.with_options = Mock(return_value=client)
     instance = app.GitHubCredential(client, "vlt", "123", "456", "PRIVATE KEY-----", "loft-sh/loft-enterprise")
     return instance, api, minter, now
+
+
+@pytest.mark.parametrize("repository,vault_name", [
+    ("loft-sh/loft-enterprise", "qa-team-flake-fixer"),
+    ("loft-sh/vcluster-pro", "qa-team-flake-fixer-vcluster-pro"),
+])
+def test_repository_and_vault_pairs_allow_mint(setup, monkeypatch, repository, vault_name):
+    instance, _, minter, _ = setup
+    instance.repository = repository
+    monkeypatch.setenv("GITHUB_REPOSITORY", repository)
+    instance.client.beta.vaults.retrieve.return_value = Obj(display_name=vault_name)
+    instance.renew(force=True)
+    minter.assert_called_once()
+
+
+@pytest.mark.parametrize("caller,repository,vault_name", [
+    ("loft-sh/loft-enterprise", "loft-sh/loft-enterprise", "qa-team-flake-fixer-vcluster-pro"),
+    ("loft-sh/vcluster-pro", "loft-sh/loft-enterprise", "qa-team-flake-fixer"),
+    ("", "loft-sh/loft-enterprise", "qa-team-flake-fixer"),
+    ("loft-sh/other", "loft-sh/other", "qa-team-flake-fixer"),
+    ("loft-sh/loft-enterprise", "loft-sh/loft-enterprise", None),
+])
+def test_bad_or_missing_pair_never_mints_or_updates(setup, monkeypatch, caller, repository, vault_name):
+    instance, api, minter, _ = setup
+    instance.repository = repository
+    monkeypatch.setenv("GITHUB_REPOSITORY", caller)
+    instance.client.beta.vaults.retrieve.return_value = Obj(display_name=vault_name)
+    with pytest.raises(app.PairingError, match="vault-id.*matching QA vault"):
+        instance.renew(force=True)
+    minter.assert_not_called()
+    api.update.assert_not_called()
+
+
+def test_vault_lookup_failure_never_mints_or_leaks_error(setup):
+    instance, api, minter, _ = setup
+    instance.client.beta.vaults.retrieve.side_effect = ValueError("secret")
+    with pytest.raises(app.PairingError, match="matching QA vault") as error:
+        instance.renew(force=True)
+    assert "secret" not in str(error.value)
+    minter.assert_not_called()
+    api.update.assert_not_called()
 
 
 def test_initial_and_timed_refresh_preserve_other_credentials(setup):
