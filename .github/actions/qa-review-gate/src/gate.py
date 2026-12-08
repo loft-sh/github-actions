@@ -1268,12 +1268,12 @@ def mirror_status(repo, head, name, token, run_url, wrote=0, sleep=time.sleep):
     write for some seconds, and the status must not repeat the older run it then shows."""
     for attempt in range(6):
         runs = from_actions(gh_api([f"repos/{repo}/commits/{head}/check-runs?check_name={name}&filter=all&per_page=100"], token).get("check_runs"))
-        if not wrote or any(run.get("id", 0) >= wrote for run in runs):
+        newest = max((run for run in runs if run.get("status") == "completed"), key=lambda run: run.get("id", 0), default=None)
+        if not wrote or (newest and newest.get("id", 0) >= wrote):
             break
         if attempt == 5:
             raise GateError(f"the {name} check-run {wrote} is not in the list on {head[:7]}; re-run this job to write the status")
         sleep(2)
-    newest = max((run for run in runs if run.get("status") == "completed"), key=lambda run: run.get("id", 0), default=None)
     if not newest:
         return
     gh_api([f"repos/{repo}/statuses/{head}", "-X", "POST"], token, {

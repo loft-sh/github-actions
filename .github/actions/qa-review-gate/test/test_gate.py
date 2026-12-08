@@ -2346,7 +2346,9 @@ def test_mirror_status_waits_for_the_check_run_this_job_wrote(monkeypatch):
     status repeated the older "waiting for the panel review" run and the required check stayed red."""
     old, new = ({"app": {"slug": "github-actions"}, "id": run_id, "status": "completed", "conclusion": conclusion}
                 for run_id, conclusion in ((5, "action_required"), (9, "success")))
-    lists, writes, naps = [[old], [old], [old, new]], [], []
+    # A newer run that has not finished (10) does not stand in for the write (9).
+    busy = {"app": {"slug": "github-actions"}, "id": 10, "status": "in_progress", "conclusion": None}
+    lists, writes, naps = [[old], [old, busy], [old, new, busy]], [], []
     def api(args, token, payload=None):
         if payload is not None:
             writes.append(payload["state"])
