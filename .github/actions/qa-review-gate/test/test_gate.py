@@ -1485,6 +1485,7 @@ def history(monkeypatch, runs, artifacts, reports, lines=2, by_branch=(), workfl
             return [{"workflows": [{"id": 70, "name": "E2E"}, {"id": 60, "name": "E2E label check"}]},
                     {"workflows": [{"id": 50, "name": FLOWS}]}]
         if "/actions/runs?" in args[0]:
+            assert "status=" not in args[0]  # GitHub drops finished /test-e2e runs from a status-filtered list
             return {"workflow_runs": list(by_branch if "branch=" in args[0] else runs)}
         if args[0].endswith("/artifacts"):
             return {"artifacts": artifacts.get(int(args[0].split("/")[-2]), [])}
@@ -1520,6 +1521,15 @@ def test_ci_two_label_filters_each_pass_their_spec(monkeypatch):
     check = history(monkeypatch, [older()],
                     {5: [art(1, "ginkgo-report.flow-a")], 7: [art(2, at="2026-01-02T00:00:00Z")]},
                     {1: [(1, "passed", 1), (2, "skipped", 0)], 2: [(1, "skipped", 0), (2, "passed", 1)]})
+    assert check["conclusion"] == "success", check["summary"]
+
+
+def test_ci_a_run_that_has_not_finished_is_not_read(monkeypatch):
+    """The run list has no status filter, so a run in progress is in it: it has no conclusion yet.
+    Its artifact is the newer one, so it would win if the gate read it."""
+    check = history(monkeypatch, [older(conclusion=None)],
+                    {5: [art(1, at="2026-01-02T00:00:00Z")], 7: [art(2)]},
+                    {1: [(1, "failed", 1), (2, "failed", 1)], 2: [(1, "passed", 1), (2, "passed", 1)]})
     assert check["conclusion"] == "success", check["summary"]
 
 
