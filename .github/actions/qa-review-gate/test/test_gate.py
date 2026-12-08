@@ -1473,7 +1473,8 @@ def test_ci_unreadable_report_asks_a_person(monkeypatch):
 FLOWS = "E2E flows"
 
 
-def history(monkeypatch, runs, artifacts, reports, lines=2, by_branch=(), workflows=frozenset({"E2E", FLOWS}), base_bound=()):
+def history(monkeypatch, runs, artifacts, reports, lines=2, by_branch=(), workflows=frozenset({"E2E", FLOWS}), base_bound=(),
+            pr=None):
     """collect_ci over `runs` beside the finishing run 7; artifacts {run id: [artifact]},
     reports {artifact id: [(line, state, attempts)] or a whole report}."""
     patch = "@@ -1,0 +1,%d @@" % lines + "".join(f'\n+\tIt("s{n}", func() {{' for n in range(1, lines + 1))
@@ -1489,7 +1490,7 @@ def history(monkeypatch, runs, artifacts, reports, lines=2, by_branch=(), workfl
             return {"workflow_runs": list(by_branch if "branch=" in args[0] else runs)}
         if args[0].endswith("/artifacts"):
             return {"artifacts": artifacts.get(int(args[0].split("/")[-2]), [])}
-        return base(args, token, payload)
+        return {**base(args, token, payload), **(pr or {})}
 
     def download(repo, artifact, dest, token):
         os.makedirs(dest)
@@ -1503,7 +1504,8 @@ def history(monkeypatch, runs, artifacts, reports, lines=2, by_branch=(), workfl
     monkeypatch.setattr(gate, "gh_api", api)
     monkeypatch.setattr(gate, "download_report", download)
     run = {**ci_run(), "name": "E2E", "workflow_id": 70, "event": "workflow_dispatch", "display_title": "E2E"}
-    return gate.collect_ci({"workflow_run": run}, "o/r", "tok", workflows=workflows, base_bound=base_bound)["check"]
+    return gate.collect_ci({"workflow_run": run}, "o/r", "tok", workflows=workflows, base_bound=base_bound,
+                           bots=gate.parse_bots(gate.DEFAULT_BOTS))["check"]
 
 
 def older(**fields):
@@ -1545,6 +1547,37 @@ def test_ci_an_older_producer_artifact_name_is_not_read(monkeypatch):
 def test_ci_a_spec_no_run_attempted_fails_as_skipped(monkeypatch):
     check = history(monkeypatch, [], {7: [art(2)]}, {2: [(1, "passed", 1), (2, "skipped", 0)]})
     assert check["conclusion"] == "failure" and "e2e/a.go:2 s2 (skipped)" in check["summary"]
+
+
+def non_default_report(state="skipped", attempts=0):
+    """Spec 1 passed; spec 2 is in a `non-default` container."""
+    def spec(line, state, attempts, labels):
+        return {"LeafNodeType": "It", "State": state, "NumAttempts": attempts, "ContainerHierarchyLabels": labels,
+                "LeafNodeLabels": [], "LeafNodeLocation": {"FileName": "/w/e2e/a.go", "LineNumber": line}}
+    return [{"SpecReports": [spec(1, "passed", 1, [["pr"]]), spec(2, state, attempts, [None, ["feature: x"], ["non-default"]])]}]
+
+
+BACKPORT = {"user": {"login": "loft-bot"}, "head": {"sha": HEAD, "ref": "backport/9-to-release-1.0"}}
+
+
+def test_ci_a_backport_passes_a_non_default_spec_no_run_selected(monkeypatch):
+    """No PR run on a release branch selects a `non-default` spec, and main graded the original."""
+    check = history(monkeypatch, [], {7: [art(2)]}, {2: non_default_report()}, pr=BACKPORT)
+    assert check["conclusion"] == "success", check["summary"]
+    assert check["title"] == ("QA test run: 1 new spec(s) ran and passed, 1 `non-default` spec(s) not run "
+                              "(automated backport)")
+    assert "- not run, no PR run selects a `non-default` spec: e2e/a.go:2 s2" in check["summary"]
+
+
+def test_ci_a_non_default_spec_still_fails_outside_a_backport_or_when_it_ran(monkeypatch):
+    check = history(monkeypatch, [], {7: [art(2)]}, {2: non_default_report()})
+    assert check["conclusion"] == "failure" and "e2e/a.go:2 s2 (skipped, label non-default)" in check["summary"]
+    person = {"user": {"login": "someone"}, "head": BACKPORT["head"]}  # the branch name alone is not enough
+    assert history(monkeypatch, [], {7: [art(2)]}, {2: non_default_report()}, pr=person)["conclusion"] == "failure"
+    check = history(monkeypatch, [], {7: [art(2)]}, {2: non_default_report("failed", 1)}, pr=BACKPORT)
+    assert check["conclusion"] == "failure" and "e2e/a.go:2 s2 (failed)" in check["summary"]
+    check = history(monkeypatch, [], {7: [art(2)]}, {2: [(1, "passed", 1), (2, "skipped", 0)]}, pr=BACKPORT)
+    assert check["conclusion"] == "failure" and "e2e/a.go:2 s2 (skipped)" in check["summary"]  # no label, so a filter skipped it
 
 
 def test_ci_a_rerun_of_one_run_id_is_ordered_by_upload_time(monkeypatch):
