@@ -297,16 +297,24 @@ def trim_path(path):
     return p
 
 
+SUITE_NOT_RUN = "Suite did not run because prior suites failed"
+
+
 def parse_report(report, entries=False, warned=None):
     """The report's specs by name; `entries` also keeps each spec's report entries, wanted for the latest run only;
     `warned`, a set the caller keeps across a history, gets one warning per shared spec name (none without it)."""
     specs = {}
     counts = {}
     reasons = []
+    not_run = 0
     duplicates = set()
     succeeded = True
     for suite in report:
-        reasons += [redact(r) for r in suite.get("SpecialSuiteFailureReasons") or []]
+        suite_reasons = [redact(r) for r in suite.get("SpecialSuiteFailureReasons") or []]
+        if not suite.get("SpecReports") and suite_reasons and all(r.startswith(SUITE_NOT_RUN) for r in suite_reasons):
+            not_run += 1
+        else:
+            reasons += suite_reasons
         succeeded = succeeded and bool(suite.get("SuiteSucceeded"))
         for sp in suite.get("SpecReports") or []:
             specs_of(sp, specs, counts, suite.get("SuiteDescription") or "", duplicates, entries)
@@ -317,6 +325,7 @@ def parse_report(report, entries=False, warned=None):
         "duplicates": sorted(duplicates),
         "suite_succeeded": succeeded,
         "special_failure_reasons": reasons,
+        "suites_not_run": not_run,
         "counts": counts,
         "specs": specs,
     }
@@ -504,6 +513,7 @@ def build(repo, workflow, count, run_id=None, latest_report=None, release=None, 
     if parsed[0]:
         latest["suite_succeeded"] = parsed[0]["suite_succeeded"]
         latest["special_failure_reasons"] = parsed[0]["special_failure_reasons"]
+        latest["suites_not_run"] = parsed[0]["suites_not_run"]
         latest["counts"] = parsed[0]["counts"]
 
     window = [window_entry(r, p is not None) for r, p in zip(runs, parsed)]

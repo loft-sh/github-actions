@@ -245,6 +245,19 @@ class ParseReportTest(unittest.TestCase):
         self.assertFalse(got["suite_succeeded"])
         self.assertEqual(got["special_failure_reasons"], ["setup failed"])
 
+    def test_suites_ginkgo_never_ran_are_counted_not_treated_as_suite_failures(self):
+        """vcluster-pro runs several suites without --keep-going: after the first failing suite the rest report no specs
+        and only Ginkgo's did-not-run reason, which is a consequence of the failure, not a suite failure of its own."""
+        skipped = {"SuiteSucceeded": False, "SpecReports": [],
+                   "SpecialSuiteFailureReasons": ["Suite did not run because prior suites failed and --keep-going is not set"]}
+        got = parse_report(report(it("a", "failed")) + [skipped, skipped, skipped])
+        self.assertEqual(got["special_failure_reasons"], [])
+        self.assertEqual(got["suites_not_run"], 3)
+        self.assertEqual(got["counts"], {"failed": 1})
+        got = parse_report(report(it("a", "failed")) + [{**skipped, "SpecialSuiteFailureReasons": ["setup failed"]}])
+        self.assertEqual(got["special_failure_reasons"], ["setup failed"], "a real suite failure on an empty suite still counts")
+        self.assertEqual(got["suites_not_run"], 0)
+
     def test_null_spec_reports_parse_as_empty(self):
         got = parse_report([{"SuiteSucceeded": False, "SpecialSuiteFailureReasons": ["setup failed"], "SpecReports": None}])
         self.assertEqual(got["specs"], {})
