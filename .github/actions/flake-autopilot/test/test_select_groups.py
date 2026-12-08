@@ -276,6 +276,18 @@ class SelectTest(unittest.TestCase):
         got = select(data, [], 3, 5)
         self.assertEqual(got["stop_reason"], "suite-failure: BeforeSuite failed")
 
+    def test_suites_ginkgo_never_ran_do_not_stop_and_are_named_in_the_summary(self):
+        data = nightly(failure("S", ["feature: a"]))
+        data["latest_run"]["suites_not_run"] = 3
+        got = select(data, [], 3, 5)
+        self.assertEqual(got["stop_reason"], "")
+        self.assertEqual(len(got["selected"]), 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "summary.md")
+            write_summary(path, got)
+            with open(path) as f:
+                self.assertIn("- Suites not run: 3 (Ginkgo stopped after the first failing suite", f.read())
+
     def test_nothing_failed_stops(self):
         got = select(nightly(), [], 3, 5)
         self.assertEqual(got["stop_reason"], "no-failures")
