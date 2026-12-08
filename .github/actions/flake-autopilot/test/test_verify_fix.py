@@ -1516,5 +1516,30 @@ class PrFilesTest(unittest.TestCase):
             self.assertEqual(verify_fix.pr_files("r", 1), ["e2e/foo.go", "pkg/foo.go", "e2e/bar.go"])
 
 
+class SuitesGinkgoNeverRanTest(unittest.TestCase):
+    def test_a_feature_run_with_unrelated_failures_and_suites_ginkgo_never_ran_reads_as_unrelated_only(self):
+        """vcluster-pro feature runs carry suites Ginkgo never ran after the first failing suite; those are not suite
+        failures, so a run whose fixed spec passed and whose only failure is another spec is dispatched once more."""
+        not_run = {"SuiteSucceeded": False, "SpecReports": [], "SuitePath": "/home/runner/work/vcluster-pro/vcluster-pro/e2e/calico",
+                   "SpecialSuiteFailureReasons": ["Suite did not run because prior suites failed and --keep-going is not set"]}
+        report = [{"SuiteDescription": "S", "SuiteSucceeded": False, "SpecReports": [
+            {"LeafNodeType": "It", "State": "passed", "LeafNodeText": "blocks", "ContainerHierarchyTexts": ["Deletion"]},
+            {"LeafNodeType": "It", "State": "failed", "LeafNodeText": "breaks", "ContainerHierarchyTexts": ["Other"],
+             "Failure": {"Message": "boom"}}]}, not_run, not_run, not_run]
+        with mock.patch.object(verify_fix, "download_report", lambda repo, rid: report):
+            failed, suite_failures, passed, note, *_ = verify_fix.report_failures(REPO, 7)
+        self.assertEqual((sorted(failed), suite_failures, passed, note), (["Other breaks"], [], 1, ""))
+        r = run(1, failed=failed, suite=suite_failures, conclusion="failure", targets={"Deletion blocks": "passed"})
+        self.assertTrue(verify_fix.unrelated_only(r))
+        self.assertFalse(verify_fix.fix_failed([r]))
+        setup_failed = [{**not_run, "SpecialSuiteFailureReasons": ["BeforeSuite failed"]}]
+        with mock.patch.object(verify_fix, "download_report", lambda repo, rid: report[:1] + setup_failed):
+            failed, suite_failures, *_ = verify_fix.report_failures(REPO, 7)
+        r = run(1, failed=failed, suite=suite_failures, conclusion="failure", targets={"Deletion blocks": "passed"})
+        self.assertEqual(suite_failures, ["BeforeSuite failed"], "a suite failure of its own still counts")
+        self.assertFalse(verify_fix.unrelated_only(r))
+        self.assertTrue(verify_fix.fix_failed([r]))
+
+
 if __name__ == "__main__":
     unittest.main()
