@@ -1259,14 +1259,22 @@ def reconcile_override(repo, head, name, token, run_url):
     return True
 
 
-def mirror_status(repo, head, name, token, run_url):
+def mirror_status(repo, head, name, token, run_url, wrote=0, sleep=time.sleep):
     """Repeat the newest `name` check-run on `head` as a commit status with the same name.
     GitHub puts a check-run from the API into the oldest Actions check suite of the commit.
     When the workflow of that suite runs again on the commit (an edited PR, a cancelled run),
     GitHub hides the suite and the required check waits for a result for ever. A commit
-    status belongs to no suite, so the required check can always see it."""
-    runs = from_actions(gh_api([f"repos/{repo}/commits/{head}/check-runs?check_name={name}&filter=all&per_page=100"], token).get("check_runs"))
-    newest = max((run for run in runs if run.get("status") == "completed"), key=lambda run: run.get("id", 0), default=None)
+    status belongs to no suite, so the required check can always see it.
+    `wrote` is the id of the check-run this job just created: the list can lag behind that
+    write for some seconds, and the status must not repeat the older run it then shows."""
+    for attempt in range(6):
+        runs = from_actions(gh_api([f"repos/{repo}/commits/{head}/check-runs?check_name={name}&filter=all&per_page=100"], token).get("check_runs"))
+        newest = max((run for run in runs if run.get("status") == "completed"), key=lambda run: run.get("id", 0), default=None)
+        if not wrote or (newest and newest.get("id", 0) >= wrote):
+            break
+        if attempt == 5:
+            raise GateError(f"the {name} check-run {wrote} is not in the list on {head[:7]}; re-run this job to write the status")
+        sleep(2)
     if not newest:
         return
     gh_api([f"repos/{repo}/statuses/{head}", "-X", "POST"], token, {
@@ -1291,6 +1299,7 @@ def apply(decision, repo, token, qa_team, run_url, panel_login="loft-bot"):
     """Create the check-run(s), hand the PR to its author or request the QA team when asked.
     Returns the head the checks landed on, or None when the comment binds to no verdict."""
     checks = decision.get("checks") or [decision["check"]]
+    wrote = {}
     # Here, so each path that writes a check gets it: the sweep and the retarget regrade too.
     add_last_command(decision, repo, token, os.environ.get("INPUT_TEST_CHECK_NAME", "qa-test-run"))
     head = checks[0]["head_sha"]
@@ -1337,6 +1346,7 @@ def apply(decision, repo, token, qa_team, run_url, panel_login="loft-bot"):
             "output": {"title": check["title"], "summary": check["summary"] + note},
             **({"external_id": external_id} if external_id else {}),
         })
+        wrote[check["name"]] = created.get("id", 0)
         if check["name"] == decision.get("opener_name"):
             # A result may have been published after our lookup but before this
             # opener. Copy it onto the newer opener without creating another run:
@@ -1353,7 +1363,7 @@ def apply(decision, repo, token, qa_team, run_url, panel_login="loft-bot"):
     # Last, so the status repeats what the reconciliations above left on top.
     for name in dict.fromkeys([check["name"] for check in checks] + [decision.get("reconcile")]):
         if name:
-            mirror_status(repo, head, name, token, run_url)
+            mirror_status(repo, head, name, token, run_url, wrote.get(name, 0))
     pr_number = decision["pr_number"]
     if decision.get("assign_author"):
         author = gh_api([f"repos/{repo}/pulls/{pr_number}"], token).get("user", {}).get("login")

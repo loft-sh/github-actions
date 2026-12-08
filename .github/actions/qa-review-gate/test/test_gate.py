@@ -2351,6 +2351,28 @@ def test_mirror_status_repeats_the_newest_completed_check_run(monkeypatch):
     assert writes == []  # no check-run from Actions on the head: nothing to repeat
 
 
+def test_mirror_status_waits_for_the_check_run_this_job_wrote(monkeypatch):
+    """vcluster-pro#2800: the list lacked the override written two seconds before, so the
+    status repeated the older "waiting for the panel review" run and the required check stayed red."""
+    old, new = ({"app": {"slug": "github-actions"}, "id": run_id, "status": "completed", "conclusion": conclusion}
+                for run_id, conclusion in ((5, "action_required"), (9, "success")))
+    # A newer run that has not finished (10) does not stand in for the write (9).
+    busy = {"app": {"slug": "github-actions"}, "id": 10, "status": "in_progress", "conclusion": None}
+    lists, writes, naps = [[old], [old, busy], [old, new, busy]], [], []
+    def api(args, token, payload=None):
+        if payload is not None:
+            writes.append(payload["state"])
+            return {}
+        return {"check_runs": lists.pop(0) if len(lists) > 1 else lists[0]}
+    monkeypatch.setattr(gate, "gh_api", api)
+    gate.mirror_status("o/r", "abc", "qa-review", "tok", "https://run", wrote=9, sleep=naps.append)
+    assert writes == ["success"] and naps == [2, 2]
+    lists[:] = [[old]]
+    with pytest.raises(gate.GateError, match="check-run 9 is not in the list"):
+        gate.mirror_status("o/r", "abc", "qa-review", "tok", "https://run", wrote=9, sleep=naps.append)
+    assert writes == ["success"]  # no status from a list that never showed the write
+
+
 def test_apply_calls_mirror_status_last_for_each_check_it_handles(monkeypatch):
     calls, runs = [], []
     def api(args, token, payload=None):
