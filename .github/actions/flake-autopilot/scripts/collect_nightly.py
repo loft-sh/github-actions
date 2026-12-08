@@ -306,13 +306,13 @@ def parse_report(report, entries=False, warned=None):
     specs = {}
     counts = {}
     reasons = []
-    not_run = 0
+    not_run = []
     duplicates = set()
     succeeded = True
     for suite in report:
         suite_reasons = [redact(r) for r in suite.get("SpecialSuiteFailureReasons") or []]
         if not suite.get("SpecReports") and suite_reasons and all(r.startswith(SUITE_NOT_RUN) for r in suite_reasons):
-            not_run += 1
+            not_run.append(trim_path(suite.get("SuitePath") or "") or suite.get("SuiteDescription") or "unnamed suite")
         else:
             reasons += suite_reasons
         succeeded = succeeded and bool(suite.get("SuiteSucceeded"))
@@ -325,7 +325,7 @@ def parse_report(report, entries=False, warned=None):
         "duplicates": sorted(duplicates),
         "suite_succeeded": succeeded,
         "special_failure_reasons": reasons,
-        "suites_not_run": not_run,
+        "suites_not_run": sorted(not_run),
         "counts": counts,
         "specs": specs,
     }

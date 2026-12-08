@@ -302,7 +302,7 @@ def write_summary(path, result):
     if result["stop_reason"]:
         lines.append(f"- Stopped: `{result['stop_reason']}`")
     if result["run"].get("suites_not_run"):
-        lines.append(f"- Suites not run: {result['run']['suites_not_run']} (Ginkgo stopped after the first failing suite, so their specs have no result)")
+        lines.append(f"- Suites not run: {', '.join(result['run']['suites_not_run'])} (Ginkgo stopped after the first failing suite, so their specs have no result)")
     for key, title in (("selected", "Selected for the flake fixer"), ("skipped", "Skipped")):
         if not result[key]:
             continue

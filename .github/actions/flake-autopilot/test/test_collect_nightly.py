@@ -250,13 +250,14 @@ class ParseReportTest(unittest.TestCase):
         and only Ginkgo's did-not-run reason, which is a consequence of the failure, not a suite failure of its own."""
         skipped = {"SuiteSucceeded": False, "SpecReports": [],
                    "SpecialSuiteFailureReasons": ["Suite did not run because prior suites failed and --keep-going is not set"]}
-        got = parse_report(report(it("a", "failed")) + [skipped, skipped, skipped])
+        marker = collect_nightly.RUNNER_PATH_MARKER
+        got = parse_report(report(it("a", "failed")) + [{**skipped, "SuitePath": f"/home/runner/work{marker}{p}"} for p in ("e2e/selinux", "e2e/calico", "e2e/customer")])
         self.assertEqual(got["special_failure_reasons"], [])
-        self.assertEqual(got["suites_not_run"], 3)
+        self.assertEqual(got["suites_not_run"], ["e2e/calico", "e2e/customer", "e2e/selinux"], "named by path, as a suite that never ran has no description")
         self.assertEqual(got["counts"], {"failed": 1})
         got = parse_report(report(it("a", "failed")) + [{**skipped, "SpecialSuiteFailureReasons": ["setup failed"]}])
         self.assertEqual(got["special_failure_reasons"], ["setup failed"], "a real suite failure on an empty suite still counts")
-        self.assertEqual(got["suites_not_run"], 0)
+        self.assertEqual(got["suites_not_run"], [])
 
     def test_null_spec_reports_parse_as_empty(self):
         got = parse_report([{"SuiteSucceeded": False, "SpecialSuiteFailureReasons": ["setup failed"], "SpecReports": None}])
