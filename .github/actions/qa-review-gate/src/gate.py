@@ -27,7 +27,8 @@ Event shapes, all read from GITHUB_EVENT_PATH:
   person. `qa-review` is never touched. `unselected-labels` names, per report tree, a label the
   caller's PR run and `/test-e2e` never select. On an automated backport, a new spec with that
   label that no run attempted is listed and does not turn the check red, but only when the
-  source PR added the same spec: a spec written while resolving conflicts gets no pass.
+  source PR added the same spec under the same containers: a spec written while resolving
+  conflicts gets no pass.
 - pull_request (opened) by a trusted bot: an automated backport (`loft-bot`, `backport/`) was
   reviewed on main; a flake-fixer PR (`vcluster-qa-bot[bot]`, `flake-fixer/`) ran the QA review
   itself. On the head the bot opened the PR with, both check-runs complete as success at once,
@@ -68,6 +69,8 @@ MEMBER_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
 ADDED_SPEC = re.compile(r'^\+[^+].*\b[FPX]?(?:It|Specify|Entry)\s*\(\s*"((?:[^"\\]|\\.)*)"')
 ADDED_DECLARATION = re.compile(r'^\+[^+].*\b[FPX]?(?:It|Specify|Entry|Describe|Context|When|DescribeTable)\s*\(')
 LITERAL_DECLARATION = re.compile(r'^\+[^+].*\b[FPX]?(?:It|Specify|Entry|Describe|Context|When|DescribeTable)\s*\(\s*"(?:[^"\\]|\\.)*"')
+SPEC_LINE = re.compile(r'\b[FPX]?(?:It|Specify|Entry)\s*\(\s*"((?:[^"\\]|\\.)*)"')
+CONTAINER_LINE = re.compile(r'\b[FPX]?(?:Describe|Context|When|DescribeTable)\s*\(\s*"((?:[^"\\]|\\.)*)"')
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)")
 GO_ESCAPES = {"n": "\n", "t": "\t", "r": "\r"}
 # Ginkgo states, worst last; two reports for one spec keep the worst.
@@ -754,32 +757,69 @@ def parse_unselected(text):
     return labels
 
 
-def carried_specs(pr, repo, token, bots):
-    """How often the source PR of an automated backport added each (path, text) spec. Empty
-    for any other PR, and when the source PR cannot be read or its diff cannot be parsed: then
-    nothing is excused and the PR is graded as usual."""
+def spec_chains(source):
+    """{line: (enclosing container texts, spec text)} for each literal spec in a Go file. The
+    containers come from the indentation gofmt writes: a `Describe`, `Context`, `When` or
+    `DescribeTable` encloses the lines below it that are indented deeper."""
+    chains, stack = {}, []
+    for number, raw in enumerate(source.splitlines(), 1):
+        if not raw.strip():
+            continue
+        indent = len(raw) - len(raw.lstrip("\t"))
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        container, spec = CONTAINER_LINE.search(raw), SPEC_LINE.search(raw)
+        if spec:
+            chains[number] = (tuple(text for _, text in stack), unescape_go(spec.group(1)))
+        elif container:
+            stack.append((indent, unescape_go(container.group(1))))
+    return chains
+
+
+def chained(specs, repo, sha, token):
+    """{(path, line): (path, containers, text)} for `specs`, read from their files at `sha`."""
+    files, keys = {}, {}
+    for spec in specs:
+        path = spec["path"]
+        if path not in files:
+            blob = gh_api([f"repos/{repo}/contents/{path}?ref={sha}"], token)
+            if blob.get("encoding") != "base64":
+                raise GateError(f"{path} at {sha[:7]} is too large to read")
+            files[path] = spec_chains(base64.b64decode(blob.get("content") or "").decode("utf-8"))
+        containers, text = files[path].get(spec["line"], (None, None))
+        if text != spec["text"]:
+            raise GateError(f"{path}:{spec['line']} at {sha[:7]} is not the spec the diff names")
+        keys[(path, spec["line"])] = (path, containers, text)
+    return keys
+
+
+def copied_specs(pr, repo, token, bots, added, head):
+    """The (path, line) of the specs an automated backport copied from its source PR: the same
+    file, text and enclosing containers, and no more often than the source PR added them (a
+    copy and a new spec that look the same both stay required). Empty for any other PR, and
+    when the match cannot be established: the source PR or a file cannot be read or parsed."""
     source = SOURCE_PR.search((pr.get("head") or {}).get("ref") or "")
     if (bots or {}).get(bot_pr(pr, bots or {})) != "backport/" or not source:
-        return Counter()
+        return set()
     try:
-        pages = gh_api([f"repos/{repo}/pulls/{source.group(1)}/files?per_page=100", "--paginate", "--slurp"], token)
+        number = source.group(1)
+        source_head = gh_api([f"repos/{repo}/pulls/{number}"], token)["head"]["sha"]
+        pages = gh_api([f"repos/{repo}/pulls/{number}/files?per_page=100", "--paginate", "--slurp"], token)
         diff = "\n".join(f"+++ b/{f.get('filename', '')}\n{f.get('patch') or ''}" for page in pages for f in page)
-        return Counter((s["path"], s["text"]) for s in added_specs(diff))
-    except GateError:
-        return Counter()
+        paths = {s["path"] for s in added}
+        theirs = Counter(chained([s for s in added_specs(diff) if s["path"] in paths], repo, source_head, token).values())
+        ours = chained(added, repo, head, token)
+    except (GateError, KeyError, ValueError):
+        return set()
+    here = Counter(ours.values())
+    return {where for where, key in ours.items() if here[key] <= theirs[key]}
 
 
-def grade(run, added, states, carried=()):
+def grade(run, added, states, copied=()):
     """(conclusion, lines, bad, unselected) for the specs of one tree against that tree's report.
-    A spec in `carried` that no run attempted because of its label does not count. A file and
-    text this PR adds more often than the source PR did is ambiguous (a copy and a new spec
-    under another container look the same), so every spec with it stays required."""
-    carried = carried or {}
-    here = Counter((s["path"], s["text"]) for s in added)
-
+    A spec in `copied` (see copied_specs) that no run attempted because of its label does not count."""
     def excused(s):
-        key = (s["path"], s["text"])
-        return spec_state(states, s) == UNSELECTED and 0 < here[key] <= carried.get(key, 0)
+        return spec_state(states, s) == UNSELECTED and (s["path"], s["line"]) in copied
     unselected = [f"- not run, no PR run selects its label: {s['path']}:{s['line']} {s['text']}"
                   for s in added if excused(s)]
     graded = [(f"{s['path']}:{s['line']} {s['text']}", spec_state(states, s)) for s in added if not excused(s)]
@@ -807,7 +847,7 @@ def tree_results(repo, head, test_check, token, base=""):
 
 
 def decide_ci(run, pr_number, added, states, test_check="qa-test-run", trees=None,
-              reported=None, known=None, carried=()):
+              reported=None, known=None, copied=()):
     """Compare the PR's new specs with what the e2e run reported. With several trees, this run
     grades the trees it reported on; `known` carries the other trees' results from earlier runs,
     and the check completes only when every tree with new specs has a result."""
@@ -823,7 +863,7 @@ def decide_ci(run, pr_number, added, states, test_check="qa-test-run", trees=Non
         by_tree.setdefault(spec_tree(s, trees), []).append(s)
     for artifact, specs in by_tree.items():
         if artifact in reported:
-            results[artifact], tree_lines, tree_bad, tree_unselected = grade(run, specs, states, carried)
+            results[artifact], tree_lines, tree_bad, tree_unselected = grade(run, specs, states, copied)
             bad += tree_bad
             unselected += tree_unselected
             if tree_unselected and results[artifact] == "success":  # a later run of another tree reads the count back from the saved result
@@ -1097,8 +1137,8 @@ def collect_ci(event, repo, token, test_check="qa-test-run", trees=None, workflo
                     report_specs(json.load(fh), *layers[-1][:3],
                                  (unselected or {}).get(artifact_tree(artifact["name"], trees)))
     states = latest_states(layers, added)
-    carried = carried_specs(pr, repo, token, bots) if UNSELECTED in states.values() else {}
-    return graded_against(decide_ci(run, pr_number, added, states, test_check, trees, reported, known, carried))
+    copied = copied_specs(pr, repo, token, bots, added, head) if UNSELECTED in states.values() else set()
+    return graded_against(decide_ci(run, pr_number, added, states, test_check, trees, reported, known, copied))
 
 
 def team_member(login, teams, org_token):

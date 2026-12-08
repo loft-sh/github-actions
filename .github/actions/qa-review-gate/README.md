@@ -202,9 +202,11 @@ workflow runs the suite again.
 its filter always ends with `&& !non-default`). On an automated backport, a new spec with that
 label that no run attempted is listed in the summary and does not turn `qa-test-run` red, but
 only when the source PR (the `pr-<n>` at the end of the backport branch, repeated or not) added
-the same spec: the same file and text, no more often than the source PR added it. A spec
-written while resolving conflicts, a spec that ran and failed, and any spec on another PR
-still count. So does every spec when the source PR cannot be read or its diff cannot be parsed. Leave a tree out when its `/test-e2e` can select the label (vcluster-pro OSS).
+the same spec: the same file, text and enclosing `Describe`/`Context`/`When` containers (read
+from both files by indentation), no more often than the source PR added it. A spec written
+while resolving conflicts, a spec that ran and failed, and any spec on another PR still
+count. So does every spec when the match cannot be established: the source PR or a file
+cannot be read or parsed. Leave a tree out when its `/test-e2e` can select the label (vcluster-pro OSS).
 
 A repo whose e2e workflows each test one source tree lists them in `report-trees`
 (`artifact=path-prefix`; vcluster-pro: `ginkgo-report=` for Pro and
