@@ -1525,9 +1525,10 @@ def test_ci_two_label_filters_each_pass_their_spec(monkeypatch):
 
 
 def test_ci_a_run_that_has_not_finished_is_not_read(monkeypatch):
-    """The run list has no status filter, so a run in progress is in it: it has no conclusion yet."""
+    """The run list has no status filter, so a run in progress is in it: it has no conclusion yet.
+    Its artifact is the newer one, so it would win if the gate read it."""
     check = history(monkeypatch, [older(conclusion=None)],
-                    {5: [art(1)], 7: [art(2, at="2026-01-02T00:00:00Z")]},
+                    {5: [art(1, at="2026-01-02T00:00:00Z")], 7: [art(2)]},
                     {1: [(1, "failed", 1), (2, "failed", 1)], 2: [(1, "passed", 1), (2, "passed", 1)]})
     assert check["conclusion"] == "success", check["summary"]
 
