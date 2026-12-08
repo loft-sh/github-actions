@@ -1575,6 +1575,22 @@ def test_ci_a_backport_passes_a_copied_spec_whose_label_no_pr_run_selects(monkey
     assert "- not run, no PR run selects its label: e2e/a.go:2 s2" in check["summary"]
 
 
+def test_ci_a_backport_branch_that_repeats_its_source_pr_still_names_it(monkeypatch):
+    """loft-enterprise#9720: the bot's branch was backport/release-5.0/pr-9330_pr-9330_pr-9330."""
+    repeated = {**BACKPORT, "head": {"sha": HEAD, "ref": "backport/release-1.0/pr-9_pr-9_pr-9"}}
+    check = history(monkeypatch, [], {7: [art(2)]}, {2: non_default_report()}, pr=repeated, unselected=EXCLUDED,
+                    source=COPIED)
+    assert check["conclusion"] == "success", check["summary"]
+
+
+def test_grade_keeps_a_spec_required_when_its_copy_is_ambiguous():
+    """A copied It("works") and a new It("works") under another container look the same."""
+    added = [{"path": "e2e/a.go", "line": 2, "text": "works"}, {"path": "e2e/a.go", "line": 9, "text": "works"}]
+    states = {("e2e/a.go", 2): gate.UNSELECTED, ("e2e/a.go", 9): gate.UNSELECTED}
+    assert gate.grade(run(), added, states, {("e2e/a.go", "works"): 1})[2:] == (2, 0)
+    assert gate.grade(run(), added, states, {("e2e/a.go", "works"): 2})[2:] == (0, 2)  # the source PR added both
+
+
 def test_ci_a_spec_with_an_unselected_label_fails_when_it_is_not_a_copy_the_caller_excluded(monkeypatch):
     def check(report=None, **fields):
         return history(monkeypatch, [], {7: [art(2)]}, {2: report or non_default_report()},
@@ -1586,9 +1602,12 @@ def test_ci_a_spec_with_an_unselected_label_fails_when_it_is_not_a_copy_the_call
     # A person opened it, or the branch names no source PR.
     assert unselected in check(pr={"user": {"login": "someone"}, "head": BACKPORT["head"]})["summary"]
     assert unselected in check(pr={**BACKPORT, "head": {"sha": HEAD, "ref": "backport/fix"}})["summary"]
-    # The source PR did not add this spec (written while resolving conflicts), or cannot be read.
+    assert unselected in check(pr={**BACKPORT, "head": {"sha": HEAD, "ref": "backport/release-1.0/pr-9_pr-8"}})["summary"]
+    # The source PR did not add this spec (written while resolving conflicts), cannot be read,
+    # or has a diff the gate cannot parse (a computed Entry): the PR is graded with no pass.
     assert unselected in check(source='@@ -1,0 +1,1 @@\n+\tIt("s1", func() {')["summary"]
     assert unselected in check(source=None)["summary"]
+    assert unselected in check(source=COPIED + "\n+\tEntry(name, 1),")["summary"]
     # The spec ran and failed, or a filter skipped it and it has no such label.
     assert "e2e/a.go:2 s2 (failed)" in check(non_default_report("failed", 1))["summary"]
     assert "e2e/a.go:2 s2 (skipped)" in check([(1, "passed", 1), (2, "skipped", 0)])["summary"]
@@ -1726,7 +1745,7 @@ def test_ci_a_spec_excused_in_one_tree_stays_counted_when_the_other_tree_reports
     gate.report_specs([{"SpecReports": [skipped]}], {}, idle, {}, "non-default")
     states = gate.latest_states([({}, idle, {}, None)], [pro])
     first = gate.decide_ci(run(), 1, two_tree_specs(), states, trees=PRO_TREES, reported=["ginkgo-report"],
-                           known={}, carried={(pro["path"], "pro")})["check"]
+                           known={}, carried={(pro["path"], "pro"): 1})["check"]
     assert first["external_id"] == "qa-review-gate:trees:ginkgo-report=success:1"
     saved = {"id": 1, "app": {"slug": "github-actions"}, "external_id": first["external_id"]}
     monkeypatch.setattr(gate, "gh_api", lambda args, token, payload=None: {"check_runs": [saved]})

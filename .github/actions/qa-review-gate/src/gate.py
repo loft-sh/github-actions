@@ -42,6 +42,7 @@ function that creates check-runs.
 """
 
 import base64
+from collections import Counter
 from fnmatch import fnmatchcase
 import glob
 import io
@@ -74,7 +75,8 @@ STATE_RANK = {"passed": 0, "": 1, "pending": 2, "skipped": 3, "timedout": 4, "in
               "aborted": 4, "panicked": 5, "failed": 5}
 REPORT_ARTIFACT = "ginkgo-report"
 UNSELECTED = "skipped, no PR run selects its label"  # see `unselected-labels`
-SOURCE_PR = re.compile(r"/pr-(\d+)$")  # the backport branch names the PR it copies
+# The backport branch names the PR it copies; the bot repeats the name on a retry (pr-9_pr-9).
+SOURCE_PR = re.compile(r"/pr-(\d+)(?:_pr-\1)*$")
 DEFAULT_TREES = f"{REPORT_ARTIFACT}="
 TREES_EXTERNAL_ID = "qa-review-gate:trees:"
 OPENER_EXTERNAL_ID = "qa-review-gate-provisional-opener"
@@ -753,24 +755,31 @@ def parse_unselected(text):
 
 
 def carried_specs(pr, repo, token, bots):
-    """{(path, text)} of the specs the source PR of an automated backport added; empty for any
-    other PR, and when the source PR cannot be read (then nothing is excused)."""
+    """How often the source PR of an automated backport added each (path, text) spec. Empty
+    for any other PR, and when the source PR cannot be read or its diff cannot be parsed: then
+    nothing is excused and the PR is graded as usual."""
     source = SOURCE_PR.search((pr.get("head") or {}).get("ref") or "")
     if (bots or {}).get(bot_pr(pr, bots or {})) != "backport/" or not source:
-        return set()
+        return Counter()
     try:
         pages = gh_api([f"repos/{repo}/pulls/{source.group(1)}/files?per_page=100", "--paginate", "--slurp"], token)
+        diff = "\n".join(f"+++ b/{f.get('filename', '')}\n{f.get('patch') or ''}" for page in pages for f in page)
+        return Counter((s["path"], s["text"]) for s in added_specs(diff))
     except GateError:
-        return set()
-    diff = "\n".join(f"+++ b/{f.get('filename', '')}\n{f.get('patch') or ''}" for page in pages for f in page)
-    return {(s["path"], s["text"]) for s in added_specs(diff)}
+        return Counter()
 
 
 def grade(run, added, states, carried=()):
     """(conclusion, lines, bad, unselected) for the specs of one tree against that tree's report.
-    A spec in `carried` that no run attempted because of its label does not count."""
+    A spec in `carried` that no run attempted because of its label does not count. A file and
+    text this PR adds more often than the source PR did is ambiguous (a copy and a new spec
+    under another container look the same), so every spec with it stays required."""
+    carried = carried or {}
+    here = Counter((s["path"], s["text"]) for s in added)
+
     def excused(s):
-        return spec_state(states, s) == UNSELECTED and (s["path"], s["text"]) in carried
+        key = (s["path"], s["text"])
+        return spec_state(states, s) == UNSELECTED and 0 < here[key] <= carried.get(key, 0)
     unselected = [f"- not run, no PR run selects its label: {s['path']}:{s['line']} {s['text']}"
                   for s in added if excused(s)]
     graded = [(f"{s['path']}:{s['line']} {s['text']}", spec_state(states, s)) for s in added if not excused(s)]
@@ -1088,7 +1097,7 @@ def collect_ci(event, repo, token, test_check="qa-test-run", trees=None, workflo
                     report_specs(json.load(fh), *layers[-1][:3],
                                  (unselected or {}).get(artifact_tree(artifact["name"], trees)))
     states = latest_states(layers, added)
-    carried = carried_specs(pr, repo, token, bots) if UNSELECTED in states.values() else set()
+    carried = carried_specs(pr, repo, token, bots) if UNSELECTED in states.values() else {}
     return graded_against(decide_ci(run, pr_number, added, states, test_check, trees, reported, known, carried))
 
 
