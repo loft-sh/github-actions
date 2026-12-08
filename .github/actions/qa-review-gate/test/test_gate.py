@@ -1474,7 +1474,7 @@ FLOWS = "E2E flows"
 
 
 def history(monkeypatch, runs, artifacts, reports, lines=2, by_branch=(), workflows=frozenset({"E2E", FLOWS}), base_bound=(),
-            pr=None):
+            pr=None, unselected=None, source=None):
     """collect_ci over `runs` beside the finishing run 7; artifacts {run id: [artifact]},
     reports {artifact id: [(line, state, attempts)] or a whole report}."""
     patch = "@@ -1,0 +1,%d @@" % lines + "".join(f'\n+\tIt("s{n}", func() {{' for n in range(1, lines + 1))
@@ -1490,6 +1490,11 @@ def history(monkeypatch, runs, artifacts, reports, lines=2, by_branch=(), workfl
             return {"workflow_runs": list(by_branch if "branch=" in args[0] else runs)}
         if args[0].endswith("/artifacts"):
             return {"artifacts": artifacts.get(int(args[0].split("/")[-2]), [])}
+        if "/files?" in args[0]:  # the source PR of a backport
+            assert args[0].startswith("repos/o/r/pulls/9/files?")
+            if source is None:
+                raise gate.GateError("gh api failed: 404")
+            return [[{"filename": "e2e/a.go", "patch": source}]]
         return {**base(args, token, payload), **(pr or {})}
 
     def download(repo, artifact, dest, token):
@@ -1505,7 +1510,7 @@ def history(monkeypatch, runs, artifacts, reports, lines=2, by_branch=(), workfl
     monkeypatch.setattr(gate, "download_report", download)
     run = {**ci_run(), "name": "E2E", "workflow_id": 70, "event": "workflow_dispatch", "display_title": "E2E"}
     return gate.collect_ci({"workflow_run": run}, "o/r", "tok", workflows=workflows, base_bound=base_bound,
-                           bots=gate.parse_bots(gate.DEFAULT_BOTS))["check"]
+                           bots=gate.parse_bots(gate.DEFAULT_BOTS), unselected=unselected)["check"]
 
 
 def older(**fields):
@@ -1557,27 +1562,38 @@ def non_default_report(state="skipped", attempts=0):
     return [{"SpecReports": [spec(1, "passed", 1, [["pr"]]), spec(2, state, attempts, [None, ["feature: x"], ["non-default"]])]}]
 
 
-BACKPORT = {"user": {"login": "loft-bot"}, "head": {"sha": HEAD, "ref": "backport/9-to-release-1.0"}}
+BACKPORT = {"user": {"login": "loft-bot"}, "head": {"sha": HEAD, "ref": "backport/release-1.0/pr-9"}}
+EXCLUDED = {"ginkgo-report": "non-default"}  # the caller says no PR run of this tree selects the label
+COPIED = '@@ -1,0 +1,2 @@\n+\tIt("s1", func() {\n+\tIt("s2", func() {'  # the source PR added both specs
 
 
-def test_ci_a_backport_passes_a_non_default_spec_no_run_selected(monkeypatch):
-    """No PR run on a release branch selects a `non-default` spec, and main graded the original."""
-    check = history(monkeypatch, [], {7: [art(2)]}, {2: non_default_report()}, pr=BACKPORT)
+def test_ci_a_backport_passes_a_copied_spec_whose_label_no_pr_run_selects(monkeypatch):
+    check = history(monkeypatch, [], {7: [art(2)]}, {2: non_default_report()}, pr=BACKPORT, unselected=EXCLUDED,
+                    source=COPIED)
     assert check["conclusion"] == "success", check["summary"]
-    assert check["title"] == ("QA test run: 1 new spec(s) ran and passed, 1 `non-default` spec(s) not run "
-                              "(automated backport)")
-    assert "- not run, no PR run selects a `non-default` spec: e2e/a.go:2 s2" in check["summary"]
+    assert check["title"] == "QA test run: 1 new spec(s) ran and passed, 1 not run (no PR run selects their label)"
+    assert "- not run, no PR run selects its label: e2e/a.go:2 s2" in check["summary"]
 
 
-def test_ci_a_non_default_spec_still_fails_outside_a_backport_or_when_it_ran(monkeypatch):
-    check = history(monkeypatch, [], {7: [art(2)]}, {2: non_default_report()})
-    assert check["conclusion"] == "failure" and "e2e/a.go:2 s2 (skipped, label non-default)" in check["summary"]
-    person = {"user": {"login": "someone"}, "head": BACKPORT["head"]}  # the branch name alone is not enough
-    assert history(monkeypatch, [], {7: [art(2)]}, {2: non_default_report()}, pr=person)["conclusion"] == "failure"
-    check = history(monkeypatch, [], {7: [art(2)]}, {2: non_default_report("failed", 1)}, pr=BACKPORT)
-    assert check["conclusion"] == "failure" and "e2e/a.go:2 s2 (failed)" in check["summary"]
-    check = history(monkeypatch, [], {7: [art(2)]}, {2: [(1, "passed", 1), (2, "skipped", 0)]}, pr=BACKPORT)
-    assert check["conclusion"] == "failure" and "e2e/a.go:2 s2 (skipped)" in check["summary"]  # no label, so a filter skipped it
+def test_ci_a_spec_with_an_unselected_label_fails_when_it_is_not_a_copy_the_caller_excluded(monkeypatch):
+    def check(report=None, **fields):
+        return history(monkeypatch, [], {7: [art(2)]}, {2: report or non_default_report()},
+                       **{"pr": BACKPORT, "unselected": EXCLUDED, "source": COPIED, **fields})
+    unselected = "e2e/a.go:2 s2 (skipped, no PR run selects its label)"
+    # The caller did not exclude the label for this tree: the next /test-e2e can select the spec.
+    assert "e2e/a.go:2 s2 (skipped)" in check(unselected=None)["summary"]
+    assert "e2e/a.go:2 s2 (skipped)" in check(unselected={"oss-ginkgo-report": "non-default"})["summary"]
+    # A person opened it, or the branch names no source PR.
+    assert unselected in check(pr={"user": {"login": "someone"}, "head": BACKPORT["head"]})["summary"]
+    assert unselected in check(pr={**BACKPORT, "head": {"sha": HEAD, "ref": "backport/fix"}})["summary"]
+    # The source PR did not add this spec (written while resolving conflicts), or cannot be read.
+    assert unselected in check(source='@@ -1,0 +1,1 @@\n+\tIt("s1", func() {')["summary"]
+    assert unselected in check(source=None)["summary"]
+    # The spec ran and failed, or a filter skipped it and it has no such label.
+    assert "e2e/a.go:2 s2 (failed)" in check(non_default_report("failed", 1))["summary"]
+    assert "e2e/a.go:2 s2 (skipped)" in check([(1, "passed", 1), (2, "skipped", 0)])["summary"]
+    assert all(c["conclusion"] == "failure" for c in (check(unselected=None), check(source=None),
+                                                      check(non_default_report("failed", 1))))
 
 
 def test_ci_a_rerun_of_one_run_id_is_ordered_by_upload_time(monkeypatch):
@@ -1699,6 +1715,30 @@ def test_ci_second_tree_completes_the_gate_from_the_recorded_result():
     assert decision["check"]["conclusion"] == "success"
     assert "all 2 new spec(s) ran and passed" in decision["check"]["title"]
     assert decision["check"]["external_id"] == "qa-review-gate:trees:ginkgo-report=success;oss-ginkgo-report=success"
+
+
+def test_ci_a_spec_excused_in_one_tree_stays_counted_when_the_other_tree_reports(monkeypatch):
+    """The first run saves the count with the tree's result; the run that completes the check
+    reads it back, so its title does not say every spec ran."""
+    pro = spec(10, "pro")
+    skipped = {**leaf(10, "skipped"), "NumAttempts": 0, "ContainerHierarchyLabels": [["non-default"]]}
+    idle = {}
+    gate.report_specs([{"SpecReports": [skipped]}], {}, idle, {}, "non-default")
+    states = gate.latest_states([({}, idle, {}, None)], [pro])
+    first = gate.decide_ci(run(), 1, two_tree_specs(), states, trees=PRO_TREES, reported=["ginkgo-report"],
+                           known={}, carried={(pro["path"], "pro")})["check"]
+    assert first["external_id"] == "qa-review-gate:trees:ginkgo-report=success:1"
+    saved = {"id": 1, "app": {"slug": "github-actions"}, "external_id": first["external_id"]}
+    monkeypatch.setattr(gate, "gh_api", lambda args, token, payload=None: {"check_runs": [saved]})
+    known = gate.tree_results("o/r", HEAD, "qa-test-run", "tok")
+    assert known == {"ginkgo-report": "success:1"}
+    states = gate.report_specs([{"SpecReports": [leaf(5, "passed", file=RUNNER + OSS)]}])
+    second = gate.decide_ci(run(), 1, two_tree_specs(), states, trees=PRO_TREES, reported=["oss-ginkgo-report"],
+                            known=known)["check"]
+    assert second["conclusion"] == "success"
+    assert second["title"] == "QA test run: 1 new spec(s) ran and passed, 1 not run (no PR run selects their label)"
+    assert "- ginkgo-report: success in an earlier run, 1 spec(s) not run there (no PR run selects their label)" in second["summary"]
+    assert second["external_id"] == "qa-review-gate:trees:ginkgo-report=success:1;oss-ginkgo-report=success"
 
 
 def test_ci_a_failed_tree_fails_the_gate_once_both_reported():
