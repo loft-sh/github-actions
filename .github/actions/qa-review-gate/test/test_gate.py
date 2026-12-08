@@ -1430,6 +1430,18 @@ def test_a_pr_run_is_credited_only_for_the_base_it_merged_with(monkeypatch):
     assert "names no base" in bound["skip"]
 
 
+def test_ci_run_does_not_grade_a_head_with_the_bot_pass(monkeypatch):
+    """vcluster-pro#2872: the bot pass was on the head, then the PR e2e run skipped a new spec
+    and turned qa-test-run red."""
+    spec_file = [{"filename": "e2e/a.go", "patch": '@@ -1,0 +1,1 @@\n+\tIt("s1", func() {'}]
+    bot = {"id": 1, "app": {"slug": "github-actions"}, "external_id": gate.BOT_EXTERNAL_ID, "conclusion": "success"}
+    monkeypatch.setattr(gate, "gh_api", ci_api(files=spec_file, check_runs=[bot]))
+    assert "has the trusted-bot pass" in gate.collect_ci({"workflow_run": ci_run()}, "o/r", "tok")["skip"]
+    forged = {**bot, "app": {"slug": "another-app"}}  # only a pass GitHub Actions published counts
+    monkeypatch.setattr(gate, "gh_api", ci_api(files=spec_file, check_runs=[forged]))
+    assert "skip" not in gate.collect_ci({"workflow_run": ci_run()}, "o/r", "tok")
+
+
 def test_ci_run_for_an_older_head_is_superseded(monkeypatch):
     monkeypatch.setattr(gate, "gh_api", ci_api(head=OTHER))
     decision = gate.collect_ci({"workflow_run": ci_run()}, "o/r", "tok")

@@ -32,7 +32,7 @@ Event shapes, all read from GITHUB_EVENT_PATH:
   free pass: the gate grades it like a PR a person opened. A diff with no QA-owned path passes
   both checks; a diff with one gets the checks that wait for the panel and the e2e run. (A bot
   backport keeps the original author on its commits, so authorship cannot tell a bot push from
-  a person's.)
+  a person's.) An e2e run that finishes later on that head does not grade it: the bot pass stays.
 
 Every decision is a plain dict so the tests never touch the network; `apply` is the only
 function that creates check-runs.
@@ -990,6 +990,9 @@ def collect_ci(event, repo, token, test_check="qa-test-run", trees=None, workflo
     current, base_ref = pr["head"]["sha"], pr["base"]["ref"]
     if current != head:
         return {"skip": f"e2e run is for {head[:7]}, PR head is {current[:7]}; superseded"}
+    if bot_passed(repo, head, test_check, token):
+        # The bot pass says this head needs no test run: an e2e result must not undo it.
+        return {"skip": f"{test_check} on {head[:7]} has the trusted-bot pass; the e2e run does not grade it"}
     tested = run_base(run, base_bound)
     if tested == "":
         return {"skip": "the e2e run names no base (its run-name lacks `onto <base-ref>`), so the gate "
