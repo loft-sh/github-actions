@@ -206,7 +206,7 @@ the same spec: the same file, text and enclosing `Describe`/`Context`/`When` con
 from both files by indentation), no more often than the source PR added it. A spec written
 while resolving conflicts, a spec that ran and failed, and any spec on another PR still
 count. So does every spec when the match cannot be established: the source PR or a file
-cannot be read or parsed. Leave a tree out when its `/test-e2e` can select the label (vcluster-pro OSS).
+cannot be read or parsed, or a container has no title on its own line. Leave a tree out when its `/test-e2e` can select the label (vcluster-pro OSS).
 
 A repo whose e2e workflows each test one source tree lists them in `report-trees`
 (`artifact=path-prefix`; vcluster-pro: `ginkgo-report=` for Pro and

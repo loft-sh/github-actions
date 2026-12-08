@@ -71,6 +71,7 @@ ADDED_DECLARATION = re.compile(r'^\+[^+].*\b[FPX]?(?:It|Specify|Entry|Describe|C
 LITERAL_DECLARATION = re.compile(r'^\+[^+].*\b[FPX]?(?:It|Specify|Entry|Describe|Context|When|DescribeTable)\s*\(\s*"(?:[^"\\]|\\.)*"')
 SPEC_LINE = re.compile(r'\b[FPX]?(?:It|Specify|Entry)\s*\(\s*"((?:[^"\\]|\\.)*)"')
 CONTAINER_LINE = re.compile(r'\b[FPX]?(?:Describe|Context|When|DescribeTable)\s*\(\s*"((?:[^"\\]|\\.)*)"')
+CONTAINER_OPEN = re.compile(r'\b[FPX]?(?:Describe|Context|When|DescribeTable)\s*\(')
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)")
 GO_ESCAPES = {"n": "\n", "t": "\t", "r": "\r"}
 # Ginkgo states, worst last; two reports for one spec keep the worst.
@@ -760,7 +761,9 @@ def parse_unselected(text):
 def spec_chains(source):
     """{line: (enclosing container texts, spec text)} for each literal spec in a Go file. The
     containers come from the indentation gofmt writes: a `Describe`, `Context`, `When` or
-    `DescribeTable` encloses the lines below it that are indented deeper."""
+    `DescribeTable` encloses the lines below it that are indented deeper. The containers are
+    None when one of them has no title on its own line (gofmt may put it on the next line, or
+    it is computed): then the spec's place is not known."""
     chains, stack = {}, []
     for number, raw in enumerate(source.splitlines(), 1):
         if not raw.strip():
@@ -770,9 +773,10 @@ def spec_chains(source):
             stack.pop()
         container, spec = CONTAINER_LINE.search(raw), SPEC_LINE.search(raw)
         if spec:
-            chains[number] = (tuple(text for _, text in stack), unescape_go(spec.group(1)))
-        elif container:
-            stack.append((indent, unescape_go(container.group(1))))
+            texts = tuple(text for _, text in stack)
+            chains[number] = (None if None in texts else texts, unescape_go(spec.group(1)))
+        elif container or CONTAINER_OPEN.search(raw):
+            stack.append((indent, unescape_go(container.group(1)) if container else None))
     return chains
 
 
@@ -787,8 +791,8 @@ def chained(specs, repo, sha, token):
                 raise GateError(f"{path} at {sha[:7]} is too large to read")
             files[path] = spec_chains(base64.b64decode(blob.get("content") or "").decode("utf-8"))
         containers, text = files[path].get(spec["line"], (None, None))
-        if text != spec["text"]:
-            raise GateError(f"{path}:{spec['line']} at {sha[:7]} is not the spec the diff names")
+        if text != spec["text"] or containers is None:
+            raise GateError(f"cannot tell where {path}:{spec['line']} sits at {sha[:7]}")
         keys[(path, spec["line"])] = (path, containers, text)
     return keys
 

@@ -1618,6 +1618,12 @@ def test_copied_specs_needs_the_same_enclosing_containers_and_no_extra_copy(monk
     both = go_file(("ECR", ["works"]), ("registry mirror", ["works"]))
     assert copied(both, ecr) == {("e2e/a.go", 2)}  # only the one under the source PR's Context
     assert copied(both, both) == {("e2e/a.go", 2), ("e2e/a.go", 5)}
+    # gofmt leaves a Context title on the next line: the container is not known, so nothing is excused.
+    def split(name):
+        return f'var _ = Describe("registry", func() {{\n\tContext(\n\t\t"{name}",\n\t\tfunc() {{\n\t\t\tIt("works", func() {{}})\n\t\t}},\n\t)\n}})'
+    assert gate.spec_chains(split("ECR")) == {5: (None, "works")}
+    assert copied(split("registry mirror"), split("ECR")) == set()
+    assert copied(split("ECR"), split("ECR")) == set()
 
 
 def test_spec_chains_reads_the_enclosing_containers_from_the_indentation():
