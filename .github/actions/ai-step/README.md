@@ -348,6 +348,14 @@ Runs the bats suite in `test/` against `src/resolve-config.sh`.
 
 ### Refresh a GitHub MCP credential without a session
 
+GitHub App sessions and refreshes verify the calling repository, requested
+repository, and vault before minting a token. `loft-sh/loft-enterprise` uses
+the vault named `qa-team-flake-fixer`; `loft-sh/vcluster-pro` uses
+`qa-team-flake-fixer-vcluster-pro`. Other repositories are not supported by
+this credential path. Set `github-app-repository` to the calling repository
+and `vault-id` to its matching vault if the pairing check fails. The action
+must be able to retrieve the vault's display name.
+
 Use `loft-sh/github-actions/.github/actions/ai-step/refresh@ai-step/v1` with
 `vault-id`, `github-app-id`, `github-app-installation-id`,
 `github-app-private-key`, and `github-app-repository`. The caller must supply

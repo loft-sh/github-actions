@@ -72,6 +72,7 @@ jobs:
         env:
           ANTHROPIC_IDENTITY_TOKEN_FILE: ${{ runner.temp }}/anthropic-identity-token
         with:
+          allow-create: ${{ github.repository == 'loft-sh/vcluster-pro' }}
           vault-id: ${{ inputs.vault-id }}
           github-app-id: ${{ inputs.github-app-id }}
           github-app-installation-id: ${{ inputs.github-app-installation-id }}

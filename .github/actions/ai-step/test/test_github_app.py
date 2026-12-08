@@ -22,16 +22,61 @@ def credential(name="github-pr-writer", url=app.URL, kind="static_bearer"):
 
 @pytest.fixture
 def setup(monkeypatch):
+    monkeypatch.setenv("GITHUB_REPOSITORY", "loft-sh/loft-enterprise")
     now = [1000.0]
     monkeypatch.setattr(app.time, "time", lambda: now[0])
     minter = Mock(side_effect=lambda *args: ("secret-token", now[0] + 3600))
     monkeypatch.setattr(app, "mint", minter)
     api = Obj(list=Mock(return_value=[credential(), credential("linear", "https://mcp.linear.app/mcp", "mcp_oauth")]),
               update=Mock(), create=Mock())
-    client = Obj(beta=Obj(vaults=Obj(credentials=api)))
+    client = Obj(beta=Obj(vaults=Obj(credentials=api, retrieve=Mock(return_value=Obj(display_name="qa-team-flake-fixer")))))
     client.with_options = Mock(return_value=client)
     instance = app.GitHubCredential(client, "vlt", "123", "456", "PRIVATE KEY-----", "loft-sh/loft-enterprise")
     return instance, api, minter, now
+
+
+@pytest.mark.parametrize("repository,vault_name", [
+    ("loft-sh/loft-enterprise", "qa-team-flake-fixer"),
+    ("loft-sh/vcluster-pro", "qa-team-flake-fixer-vcluster-pro"),
+])
+def test_repository_and_vault_pairs_allow_mint(setup, monkeypatch, repository, vault_name):
+    instance, _, minter, _ = setup
+    instance.repository = repository
+    if repository.endswith("vcluster-pro"):
+        instance.vault_id = "vlt_011Chn1FjevqD7oQqP4Ju1tP"
+        monkeypatch.setitem(app.APPROVED_PROFILES, repository, dict(app.PERMISSIONS))
+    monkeypatch.setenv("GITHUB_REPOSITORY", repository)
+    instance.client.beta.vaults.retrieve.return_value = Obj(display_name=vault_name)
+    instance.renew(force=True)
+    minter.assert_called_once()
+
+
+@pytest.mark.parametrize("caller,repository,vault_name", [
+    ("loft-sh/loft-enterprise", "loft-sh/loft-enterprise", "qa-team-flake-fixer-vcluster-pro"),
+    ("loft-sh/vcluster-pro", "loft-sh/loft-enterprise", "qa-team-flake-fixer"),
+    ("", "loft-sh/loft-enterprise", "qa-team-flake-fixer"),
+    ("loft-sh/other", "loft-sh/other", "qa-team-flake-fixer"),
+    ("loft-sh/loft-enterprise", "loft-sh/loft-enterprise", None),
+])
+def test_bad_or_missing_pair_never_mints_or_updates(setup, monkeypatch, caller, repository, vault_name):
+    instance, api, minter, _ = setup
+    instance.repository = repository
+    monkeypatch.setenv("GITHUB_REPOSITORY", caller)
+    instance.client.beta.vaults.retrieve.return_value = Obj(display_name=vault_name)
+    with pytest.raises(app.PairingError, match="vault-id.*matching QA vault"):
+        instance.renew(force=True)
+    minter.assert_not_called()
+    api.update.assert_not_called()
+
+
+def test_vault_lookup_failure_never_mints_or_leaks_error(setup):
+    instance, api, minter, _ = setup
+    instance.client.beta.vaults.retrieve.side_effect = ValueError("secret")
+    with pytest.raises(app.PairingError, match="matching QA vault") as error:
+        instance.renew(force=True)
+    assert "secret" not in str(error.value)
+    minter.assert_not_called()
+    api.update.assert_not_called()
 
 
 def test_initial_and_timed_refresh_preserve_other_credentials(setup):
@@ -66,7 +111,6 @@ def test_short_lifetime_never_updates(setup):
     minter.side_effect = lambda *args: ("token", now[0] + 300)
     with pytest.raises(app.AppError, match="lifetime"):
         instance.renew(force=True)
-    api.list.assert_not_called()
     api.update.assert_not_called()
 
 
@@ -97,10 +141,11 @@ def test_missing_write_only_url_matches_unique_known_name(setup):
 
 def test_expiry_is_checked_again_immediately_before_update(setup):
     instance, api, _, now = setup
-    def delayed_list(*args, **kwargs):
+    def expiring_mint(*args):
+        expiry = now[0] + 3600
         now[0] += 3301
-        return [credential()]
-    api.list.side_effect = delayed_list
+        return "token", expiry
+    app.mint.side_effect = expiring_mint
     with pytest.raises(app.AppError, match="lifetime"):
         instance.renew(force=True)
     api.update.assert_not_called()
@@ -149,3 +194,61 @@ def test_mint_requests_and_verifies_exact_repository_and_permissions(monkeypatch
     response["permissions"] = {**app.PERMISSIONS, "issues": "write"}
     with pytest.raises(app.AppError):
         app.mint("123", "456", "key", "loft-sh/loft-enterprise")
+
+
+def test_unapproved_pro_profile_stops_before_mint(setup, monkeypatch):
+    instance, api, minter, _ = setup
+    instance.repository = "loft-sh/vcluster-pro"
+    instance.vault_id = "vlt_011Chn1FjevqD7oQqP4Ju1tP"
+    monkeypatch.setenv("GITHUB_REPOSITORY", instance.repository)
+    instance.client.beta.vaults.retrieve.return_value = Obj(display_name="qa-team-flake-fixer-vcluster-pro")
+    with pytest.raises(app.ProfileError):
+        instance.renew(force=True)
+    minter.assert_not_called()
+    api.create.assert_not_called()
+
+
+def enable_pro(instance, monkeypatch):
+    instance.repository = "loft-sh/vcluster-pro"
+    instance.vault_id = "vlt_011Chn1FjevqD7oQqP4Ju1tP"
+    monkeypatch.setenv("GITHUB_REPOSITORY", instance.repository)
+    monkeypatch.setitem(app.APPROVED_PROFILES, instance.repository, dict(app.PERMISSIONS))
+    instance.client.beta.vaults.retrieve.return_value = Obj(display_name="qa-team-flake-fixer-vcluster-pro")
+
+
+def test_create_then_update_and_ignore_archived(setup, monkeypatch):
+    instance, api, _, _ = setup
+    enable_pro(instance, monkeypatch)
+    instance.allow_create = True
+    archived = credential()
+    archived.archived_at = "2026-01-01"
+    api.list.side_effect = [[archived], [credential()]]
+    instance.renew(force=True)
+    api.create.assert_called_once_with(instance.vault_id, display_name="github-pr-writer", auth={"type": "static_bearer", "token": "secret-token", "mcp_server_url": app.URL})
+    instance.renew(force=True)
+    api.update.assert_called_once()
+
+
+def test_create_conflict_requires_unique_exact_credential(setup, monkeypatch):
+    instance, api, _, _ = setup
+    enable_pro(instance, monkeypatch)
+    instance.allow_create = True
+    api.list.side_effect = [[], [credential()]]
+    error = RuntimeError("secret")
+    error.status_code = 409
+    api.create.side_effect = error
+    instance.renew(force=True)
+    api.update.assert_called_once()
+
+
+def test_create_conflict_rejects_mismatch(setup, monkeypatch):
+    instance, api, _, _ = setup
+    enable_pro(instance, monkeypatch)
+    instance.allow_create = True
+    api.list.side_effect = [[], [credential("other")]]
+    error = RuntimeError("secret")
+    error.status_code = 409
+    api.create.side_effect = error
+    with pytest.raises(app.AppError):
+        instance.renew(force=True)
+    api.update.assert_not_called()
