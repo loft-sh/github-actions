@@ -44,11 +44,10 @@ def test_repository_and_vault_pairs_allow_mint(setup, monkeypatch, repository, v
     instance.repository = repository
     if repository.endswith("vcluster-pro"):
         instance.vault_id = "vlt_011Chn1FjevqD7oQqP4Ju1tP"
-        monkeypatch.setitem(app.APPROVED_PROFILES, repository, dict(app.PERMISSIONS))
     monkeypatch.setenv("GITHUB_REPOSITORY", repository)
     instance.client.beta.vaults.retrieve.return_value = Obj(display_name=vault_name)
     instance.renew(force=True)
-    minter.assert_called_once()
+    minter.assert_called_once_with(instance.app_id, instance.installation_id, instance.key, repository)
 
 
 @pytest.mark.parametrize("caller,repository,vault_name", [
@@ -196,24 +195,23 @@ def test_mint_requests_and_verifies_exact_repository_and_permissions(monkeypatch
         app.mint("123", "456", "key", "loft-sh/loft-enterprise")
 
 
-def test_unapproved_pro_profile_stops_before_mint(setup, monkeypatch):
-    instance, api, minter, _ = setup
-    instance.repository = "loft-sh/vcluster-pro"
-    instance.vault_id = "vlt_011Chn1FjevqD7oQqP4Ju1tP"
-    monkeypatch.setenv("GITHUB_REPOSITORY", instance.repository)
-    instance.client.beta.vaults.retrieve.return_value = Obj(display_name="qa-team-flake-fixer-vcluster-pro")
-    with pytest.raises(app.ProfileError):
-        instance.renew(force=True)
-    minter.assert_not_called()
-    api.create.assert_not_called()
-
-
 def enable_pro(instance, monkeypatch):
     instance.repository = "loft-sh/vcluster-pro"
     instance.vault_id = "vlt_011Chn1FjevqD7oQqP4Ju1tP"
     monkeypatch.setenv("GITHUB_REPOSITORY", instance.repository)
-    monkeypatch.setitem(app.APPROVED_PROFILES, instance.repository, dict(app.PERMISSIONS))
     instance.client.beta.vaults.retrieve.return_value = Obj(display_name="qa-team-flake-fixer-vcluster-pro")
+
+
+def test_unapproved_pro_profile_stops_before_mint(setup, monkeypatch):
+    instance, api, minter, _ = setup
+    enable_pro(instance, monkeypatch)
+    monkeypatch.delitem(app.APPROVED_PROFILES, instance.repository)
+    with pytest.raises(app.ProfileError):
+        instance.renew(force=True)
+    minter.assert_not_called()
+    api.list.assert_not_called()
+    api.create.assert_not_called()
+    api.update.assert_not_called()
 
 
 def test_create_then_update_and_ignore_archived(setup, monkeypatch):

@@ -18,7 +18,10 @@ from pathlib import Path
 
 URL = "https://api.githubcopilot.com/mcp/"
 PERMISSIONS = {"contents": "write", "pull_requests": "write", "metadata": "read"}
-APPROVED_PROFILES = {"loft-sh/loft-enterprise": {"contents": "write", "pull_requests": "write", "metadata": "read"}}
+APPROVED_PROFILES = {
+    "loft-sh/loft-enterprise": {"contents": "write", "pull_requests": "write", "metadata": "read"},
+    "loft-sh/vcluster-pro": {"contents": "write", "pull_requests": "write", "metadata": "read"},
+}
 VAULTS = {"loft-sh/loft-enterprise": "qa-team-flake-fixer",
           "loft-sh/vcluster-pro": "qa-team-flake-fixer-vcluster-pro"}
 
@@ -108,7 +111,6 @@ class GitHubCredential:
             if getattr(vault, "display_name", None) != expected:
                 raise PairingError(PAIRING_REMEDY)
             self.stage = "permission profile"
-            # Pro's direct write profile is pending the publisher policy decision.
             if APPROVED_PROFILES.get(self.repository.lower()) != PERMISSIONS:
                 raise ProfileError("GitHub permission profile is not approved")
             api = self.client.with_options(timeout=30, max_retries=0).beta.vaults.credentials
