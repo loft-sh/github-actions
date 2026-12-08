@@ -891,8 +891,9 @@ def e2e_runs(run, repo, head, pr_number, base_ref, workflows, token, base_bound=
         return (named.group(2), int(named.group(1))) == (head, pr_number) if named else r.get("head_sha") == head
     # A fork PR's /test-e2e run has the base commit as head_sha: found on the base branch by its title.
     # ponytail: the newest 100 dispatch runs of the base branch; page when a head waits behind more
+    # No `status` filter: with one, GitHub leaves finished workflow_dispatch runs out of the list.
     listed = [r for query in (f"head_sha={head}", f"branch={base_ref}&event=workflow_dispatch")
-              for r in gh_api([f"repos/{repo}/actions/runs?{query}&status=completed&per_page=100"],
+              for r in gh_api([f"repos/{repo}/actions/runs?{query}&per_page=100"],
                               token).get("workflow_runs") or []]
     runs = {r["id"]: r for r in listed
             if r.get("workflow_id") in ids and r.get("conclusion") in ("success", "failure")
