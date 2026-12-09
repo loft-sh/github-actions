@@ -124,7 +124,11 @@ at once on the opened head and on the bot's import fix, when that fix builds on 
 this gate already passed (the import fix's job waits up to five minutes for the opened
 head's pass, since the two jobs run in either order) (the bot commits on the branch tip, so a person's edit
 underneath would ride along), and the repo's auto-approve workflow can approve it
-without waiting on the panel. Any other head has no check-runs until the panel's verdict
+without waiting on the panel. A later head of a backport keeps the pass while the approval of
+`vcluster-bot-approver` is on that head. The release branches dismiss a stale approval, so
+GitHub moves the approval to a new head only when the push left the diff unchanged (a
+rebase). A person's conflict fix that changes the diff loses the approval and goes to the
+panel. Any other head has no check-runs until the panel's verdict
 and the e2e report grade it like any other PR.
 (Commit authorship cannot tell the two apart: a bot backport keeps the original
 author.)

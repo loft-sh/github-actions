@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Keeps a backport head for a person unless the QA review gate gave it the bot
 # pass. The gate (qa-review-gate) gives that pass only to a head the bot itself
-# made. A head a person added to the backport gets a scope pass, a verdict or
+# made, or to a rebase that left the diff unchanged. A head a person added to the backport gets a scope pass, a verdict or
 # an override instead: those make the required checks green, and this approval
 # would then let that person merge their own commit with no review.
 #

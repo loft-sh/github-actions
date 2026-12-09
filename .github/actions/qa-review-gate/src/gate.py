@@ -32,8 +32,10 @@ Event shapes, all read from GITHUB_EVENT_PATH:
 - pull_request (opened) by a trusted bot: an automated backport (`loft-bot`, `backport/`) was
   reviewed on main; a flake-fixer PR (`vcluster-qa-bot[bot]`, `flake-fixer/`) ran the QA review
   itself. On the head the bot opened the PR with, both check-runs complete as success at once,
-  so the repo's auto-approve workflow can approve it. Any later head, whoever pushed it, gets no
-  free pass: the gate grades it like a PR a person opened. A diff with no QA-owned path passes
+  so the repo's auto-approve workflow can approve it. A later head of a backport keeps the pass
+  while the approval of `vcluster-bot-approver` is on it: GitHub moves that approval to a new
+  head only when the push left the diff unchanged (a rebase). Any other later
+  head, whoever pushed it, gets no free pass: the gate grades it like a PR a person opened. A diff with no QA-owned path passes
   both checks; a diff with one gets the checks that wait for the panel and the e2e run. (A bot
   backport keeps the original author on its commits, so authorship cannot tell a bot push from
   a person's.) An e2e run that finishes later on that head does not grade it: the bot pass stays.
@@ -98,6 +100,7 @@ SHA_PREFIX = re.compile(r"^[0-9a-f]{7,40}$")
 COMPARE_FILE_CAP = 300  # the compare API lists at most this many files and says nothing when it cuts
 PR_FILES_CAP = 3000  # the PR files API stops here too
 DEFAULT_BOTS = "loft-bot:backport/,vcluster-qa-bot[bot]:flake-fixer/"
+BACKPORT_APPROVER = "vcluster-bot-approver"  # the auto-approve workflow's account; it approves backports only
 # Mirrors the dispatcher's auto-review paths (slack-ai-bot config.py AutoReviewConfig.paths):
 # a PR outside them never gets the panel, so the gate passes it as out of QA scope itself.
 DEFAULT_QA_PATHS = "e2e*/**,staging/github.com/loft-sh/vcluster/e2e/**,.github/workflows/e2e*.yaml"
@@ -167,6 +170,28 @@ def bot_checks(pr, login, prefix, check_name, test_check):
              "title": f"QA review: {what}, skipped", "summary": summary},
             {"name": test_check, "head_sha": head, "conclusion": "success", "external_id": BOT_EXTERNAL_ID,
              "title": f"QA test run: {what}, skipped", "summary": summary}]
+
+
+def approved_backport(pr, repo, token, bots, check_name, test_check):
+    """The bot pass for an automated backport whose approval by BACKPORT_APPROVER is on this
+    head, or None. The release branches dismiss a stale approval, so GitHub moves the approval
+    to a new head only when the push left the diff unchanged (a rebase): a conflict fix that
+    changes the diff loses the approval and goes to the panel."""
+    login = bot_pr(pr, bots)
+    if login is None or bots[login] != "backport/":
+        return None
+    try:
+        pages = gh_api([f"repos/{repo}/pulls/{pr.get('number')}/reviews?per_page=100", "--paginate", "--slurp"], token)
+    except GateError:
+        return None
+    reviews = [r for page in pages for r in page
+               if (r.get("user") or {}).get("login") == BACKPORT_APPROVER and r.get("state") != "COMMENTED"]
+    head = (pr.get("head") or {}).get("sha", "")
+    if not reviews or reviews[-1].get("state") != "APPROVED" or reviews[-1].get("commit_id") != head:
+        return None
+    checks = bot_checks(pr, login, bots[login], check_name, test_check)
+    return [{**c, "summary": c["summary"] + f"\n\n@{BACKPORT_APPROVER}'s approval is on this head: the push left the diff unchanged."}
+            for c in checks]
 
 
 def bot_passed(repo, sha, check_name, token):
@@ -385,6 +410,10 @@ def decide_pull_request(event, repo, token, bots, qa_paths, check_name, test_che
     if current != graded:
         # A queued `opened` job must not green a head the PR has since retargeted.
         return {"skip": f"PR now targets {current}, not {graded}; the retarget event grades it"}
+    # Only where the head moves: an `edited` or `reopened` event must not replace a verdict.
+    approved = approved_backport(pr, repo, token, bots, check_name, test_check) if event.get("action") == "synchronize" else None
+    if approved:
+        return {"checks": approved, "request_qa_review": False, "pr_number": pr.get("number")}
     carried = carry_override(event, repo, token, qa_paths, check_name, test_check)
     if carried:
         return carried
