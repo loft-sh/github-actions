@@ -2460,3 +2460,67 @@ def test_sweep_writes_the_status_of_a_check_the_head_has_when_the_other_check_is
     assert gate.sweep_one("o/r", "tok", 5, "5" * 40, QA_PATHS, "qa-review", "qa-test-run", "", "https://run", "loft-bot")
     assert order == ["status qa-review", "check-run qa-test-run", "status qa-test-run"]
 
+
+
+BEFORE = "b" * 40
+
+
+def push_after_override(monkeypatch, files, behind_by=0, overridden=("qa-review", "qa-test-run"), action="synchronize"):
+    """The decision for a person's push on top of `BEFORE`, a head that carries an override."""
+    event, _ = human_pr_event(files, action=action)
+    event["before"] = BEFORE
+    def api(args, token, payload=None):
+        if args[0] == "repos/o/r/pulls/12":
+            return event["pull_request"]
+        if "check-runs?" in args[0]:
+            name = args[0].split("check_name=")[1].split("&")[0]
+            if f"/commits/{BEFORE}/" in args[0] and name in overridden:
+                return {"check_runs": [{"id": 7, "app": {"slug": "github-actions"}, "external_id": gate.OVERRIDE_EXTERNAL_ID,
+                                        "output": {"title": f"{name}: overridden by @lead",
+                                                   "summary": "@lead overrode the panel verdict: stack\n\nThis override is for commit `bbbbbbb`."}}]}
+            return {"check_runs": []}
+        if f"/compare/{BEFORE}...{HEAD}" in args[0]:
+            return {"behind_by": behind_by, "files": [{"filename": f} for f in files]}
+        return {"files": [{"filename": f} for f in files]}
+    monkeypatch.setattr(gate, "gh_api", api)
+    monkeypatch.setattr(gate, "pr_diff", lambda *a: "")
+    return gate.decide_pull_request(event, "o/r", "tok", BOTS, QA_PATHS, "qa-review")
+
+
+def test_an_override_stays_after_a_push_that_changes_no_qa_owned_file(monkeypatch):
+    decision = push_after_override(monkeypatch, ["pkg/storage/controller.go"])
+    assert [(c["name"], c["conclusion"], c["head_sha"], c["external_id"], c["title"]) for c in decision["checks"]] == [
+        ("qa-review", "success", HEAD, gate.OVERRIDE_EXTERNAL_ID, "qa-review: overridden by @lead"),
+        ("qa-test-run", "success", HEAD, gate.OVERRIDE_EXTERNAL_ID, "qa-test-run: overridden by @lead")]
+    summary = decision["checks"][0]["summary"]
+    assert summary.startswith("@lead overrode the panel verdict: stack\n\nCarried from `bbbbbbb`")
+    assert "This override is for commit `bbbbbbb`" not in summary
+
+
+@pytest.mark.parametrize("files, behind_by, overridden, action", [
+    (["e2e/test_core/a_test.go"], 0, ("qa-review", "qa-test-run"), "synchronize"),  # the push changes a test
+    (["pkg/a.go"], 2, ("qa-review", "qa-test-run"), "synchronize"),                 # a force push or rebase
+    (["pkg/a.go"], 0, ("qa-review",), "synchronize"),                               # only one check was overridden
+    (["pkg/a.go"], 0, (), "synchronize"),                                           # no override to carry
+    (["pkg/a.go"], 0, ("qa-review", "qa-test-run"), "reopened"),                    # not a push
+])
+def test_an_override_does_not_carry_to_any_other_head(monkeypatch, files, behind_by, overridden, action):
+    decision = push_after_override(monkeypatch, files, behind_by, overridden, action)
+    assert all(c["external_id"] == gate.SCOPE_EXTERNAL_ID for c in decision["checks"])
+
+
+def test_an_override_note_says_which_push_keeps_it(monkeypatch):
+    posted = []
+    monkeypatch.setattr(gate, "gh_api", lambda args, token, payload=None: posted.append(payload) or {"id": 1} if payload else {})
+    decision = {"check": {"name": "qa-test-run", "head_sha": HEAD, "conclusion": "success", "summary": "s",
+                          "title": "QA test run: overridden by @x", "external_id": gate.OVERRIDE_EXTERNAL_ID},
+                "request_qa_review": False, "pr_number": 12}
+    gate.apply(decision, "o/r", "tok", "", "https://run")
+    assert "changes no file under a QA-owned path; any other push resets this check." in posted[0]["output"]["summary"]
+    assert "A new commit resets this check." not in posted[0]["output"]["summary"]
+
+
+def test_a_verdict_tells_the_author_how_to_decline_a_finding():
+    decision = gate.decide_review(review_event(body=marker(verdict="needs_human", classes="")), "loft-bot", "qa-review")
+    assert decision["check"]["title"] == "QA review: reply in the panel's threads, then comment /qa-review human for a person to decide"
+    assert "The panel does not read replies in its threads." in gate.decide_review(review_event(), "loft-bot", "qa-review")["check"]["summary"]

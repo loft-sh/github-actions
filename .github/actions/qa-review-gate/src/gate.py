@@ -371,7 +371,36 @@ def decide_pull_request(event, repo, token, bots, qa_paths, check_name, test_che
     if current != graded:
         # A queued `opened` job must not green a head the PR has since retargeted.
         return {"skip": f"PR now targets {current}, not {graded}; the retarget event grades it"}
+    carried = carry_override(event, repo, token, qa_paths, check_name, test_check)
+    if carried:
+        return carried
     return decide_scope(event, repo, token, qa_paths, check_name, test_check)
+
+
+def carry_override(event, repo, token, qa_paths, check_name, test_check="qa-test-run"):
+    """The override of the head a push built on, repeated on the new head, or None. It carries
+    only when the push adds commits on top (no rewrite) and they change no QA-owned file."""
+    pr = event.get("pull_request") or {}
+    before, head = event.get("before") or "", (pr.get("head") or {}).get("sha", "")
+    if event.get("action") != "synchronize" or not before:
+        return None
+    runs = {name: override_run(repo, before, name, token) for name in (check_name, test_check)}
+    if not all(runs.values()):
+        return None
+    try:
+        compare = gh_api([f"repos/{repo}/compare/{before}...{head}"], token)
+    except GateError:
+        return None
+    files = [f.get("filename", "") for f in compare.get("files") or []]
+    # behind_by: a force push or rebase makes the three-dot compare miss what the push removed.
+    if compare.get("behind_by") != 0 or len(files) >= COMPARE_FILE_CAP or qa_owned(files, qa_paths):
+        return None
+    carry = f"Carried from `{before[:7]}`: the push to `{head[:7]}` changed no file under a QA-owned path."
+    return {"checks": [{"name": name, "head_sha": head, "conclusion": "success", "external_id": OVERRIDE_EXTERNAL_ID,
+                        "title": (run.get("output") or {}).get("title") or "",
+                        "summary": ((run.get("output") or {}).get("summary") or "").split("\n\nThis ")[0].split("\n\nCarried from")[0]
+                                   + f"\n\n{carry}"} for name, run in runs.items()],
+            "request_qa_review": False, "pr_number": pr.get("number")}
 
 
 def regrade_if_retargeted(event, repo, token, qa_paths, check_name, test_check, qa_team, run_url, panel_login):
@@ -495,12 +524,13 @@ def decide_review(event, panel_login, check_name):
     title = {
         "block": f"QA review: blocked ({class_summary(classes)})",
         "pass": "QA review: passed",
-        "needs_human": "QA review: the author answers the panel; tag QA with /qa-review human if needed",
+        "needs_human": "QA review: reply in the panel's threads, then comment /qa-review human for a person to decide",
         "not_run": "QA review: panel did not run the QA lanes; re-run it or ask for an override",
     }[verdict]
     summary = (f"Verdict `{verdict}` from the review panel.\n\nClasses: {class_summary(classes)}."
                f"\n\nReview: {review.get('html_url', '')}\n\n{OVERRIDE_HINT} "
-               "Ask for a person with `/qa-review human`.")
+               "The panel does not read replies in its threads. To decline a finding, reply in its "
+               "thread and comment `/qa-review human`: a QA engineer decides.")
     return {
         "check": {"name": check_name, "head_sha": head, "conclusion": CONCLUSION[verdict],
                   "title": title, "summary": summary, "external_id": VERDICT_EXTERNAL_ID},
@@ -1340,6 +1370,9 @@ def apply(decision, repo, token, qa_team, run_url, panel_login="loft-bot"):
         # An out-of-scope pass comes back by itself on the next commit; every other result does not.
         note = "" if "out of scope" in check["title"] else (
             f"\n\nThis result is for commit `{head[:7]}` only. A new commit resets this check.")
+        if check.get("external_id") == OVERRIDE_EXTERNAL_ID:
+            note = (f"\n\nThis override is for commit `{head[:7]}`. It stays after a push that adds commits "
+                    "and changes no file under a QA-owned path; any other push resets this check.")
         if (note and check["conclusion"] == "success" and check["title"].startswith("QA review:")
                 and check.get("external_id") != BOT_EXTERNAL_ID):
             note = "\n\nThis check does not replace an approval. The PR still needs an approving review from a teammate." + note

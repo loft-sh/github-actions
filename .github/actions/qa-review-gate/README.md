@@ -15,7 +15,7 @@ whose body ends with one marker line:
 |---|---|---|
 | `block` | failure | a confirmed class a/c/d finding: a test is needed, missing, or the product has a gap |
 | `pass` | success | nothing blocks |
-| `needs_human` | action_required, PR assigned to its author | a class b finding (an open question alone leaves the verdict a pass); the author answers the panel, or tags QA with `/qa-review human` |
+| `needs_human` | action_required, PR assigned to its author | a class b finding (an open question alone leaves the verdict a pass); the author replies in the panel's threads and comments `/qa-review human`, and a QA engineer decides (the panel does not read replies) |
 | `not_run` | action_required | the QA lanes did not run on this PR; neutral would count as passed once the check is required |
 
 A marker whose `head` is not the PR's current head is ignored, so an old review
@@ -135,6 +135,10 @@ finds an override on a head, it also makes sure the newest run of that name show
 result that landed during a write, or one whose repair failed, is patched to the override on
 the next gate run of any mode.
 
+An override stays after a push that only adds commits and changes no file under a QA-owned
+path (`qa-paths`): the gate repeats it on the new head and says which head it came from. A
+push that changes a QA-owned file, a force push or a rebase resets both checks, as before.
+
 A `/test-e2e` run on a fork PR dispatches the base branch's workflow, so the run's own
 `head_sha` is the base commit. The gate reads the PR and the tested commit from the run-name
 instead, which the e2e workflow sets to `E2E for PR #<n> (<label>) at <sha>`.
@@ -217,6 +221,7 @@ warning and stays green.
 Every check-run but an out-of-scope pass ends its summary with "This result is for commit
 `<sha>` only. A new commit resets this check.": a check-run belongs to one commit, and an
 author who pushes after a review or an e2e run must ask for them again.
+An override says instead which push keeps it.
 A green `qa-review` from a verdict or an override also says that the check does not replace an approval:
 the PR still needs an approving review from a teammate.
 
