@@ -34,6 +34,10 @@ on:
         description: 'Comma-separated login:branch-prefix pairs whose PRs pass both check-runs on every head the bot itself pushed.'
         type: string
         default: 'loft-bot:backport/,vcluster-qa-bot[bot]:flake-fixer/'
+      backport-pass:
+        description: 'true: a head a person pushed to a backport/ PR of bot-prs passes qa-review (not the bot pass, so auto-approve skips it). qa-test-run is graded as before. A panel block still fails qa-review.'
+        type: boolean
+        default: false
       qa-paths:
         description: 'Comma-separated glob patterns of the QA-owned paths the review panel runs on. A PR that touches none of them passes both check-runs as out of scope.'
         type: string
@@ -166,6 +170,7 @@ jobs:
           org-token: ${{ secrets.org-token }} # zizmor: ignore[secrets-outside-env] -- PAT passed through workflow_call; the action maps it to env itself
           panel-login: ${{ inputs.panel-login }}
           bot-prs: ${{ inputs.bot-prs }}
+          backport-pass: ${{ inputs.backport-pass }}
           qa-team: ${{ inputs.qa-team }}
           qa-paths: ${{ inputs.qa-paths }}
           parked-paths: ${{ inputs.parked-paths }}

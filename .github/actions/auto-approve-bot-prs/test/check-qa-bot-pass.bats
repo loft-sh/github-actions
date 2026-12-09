@@ -44,6 +44,12 @@ runs() { local IFS=,; printf '{"check_runs":[%s]}' "$*"; }
   [[ "$output" == *"::notice::PR #42: the QA review gate did not give head 'tested-head-sha' the bot pass"* ]]
 }
 
+@test "a person's push that got the backport pass is left for a person" {
+  GH_MOCK_CHECK_RUNS_JSON="$(runs "$(qa_run 5 qa-review-gate:bot)" "$(qa_run 6 qa-review-gate:backport)")" run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(kv proceed)" = "proceed=false" ]
+}
+
 @test "an override is left for a person, also after a bot pass" {
   GH_MOCK_CHECK_RUNS_JSON="$(runs "$(qa_run 5 qa-review-gate:bot)" "$(qa_run 6 qa-review-gate:override)")" run "$SCRIPT"
   [ "$(kv proceed)" = "proceed=false" ]

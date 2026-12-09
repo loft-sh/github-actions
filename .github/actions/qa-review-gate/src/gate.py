@@ -35,7 +35,9 @@ Event shapes, all read from GITHUB_EVENT_PATH:
   so the repo's auto-approve workflow can approve it. A later head of a backport keeps the pass
   while the approval of `vcluster-bot-approver` is on it: GitHub moves that approval to a new
   head only when the push left the diff unchanged (a rebase). Any other later
-  head, whoever pushed it, gets no free pass: the gate grades it like a PR a person opened. A diff with no QA-owned path passes
+  head, whoever pushed it, gets no free pass: the gate grades it like a PR a person opened.
+  With `backport-pass`, a backport head a person pushed passes `qa-review` (not the bot pass)
+  and only `qa-test-run` is graded; a panel `block` still fails it. A diff with no QA-owned path passes
   both checks; a diff with one gets the checks that wait for the panel and the e2e run. (A bot
   backport keeps the original author on its commits, so authorship cannot tell a bot push from
   a person's.) An e2e run that finishes later on that head does not grade it: the bot pass stays.
@@ -90,6 +92,8 @@ DEFAULT_TREES = f"{REPORT_ARTIFACT}="
 TREES_EXTERNAL_ID = "qa-review-gate:trees:"
 OPENER_EXTERNAL_ID = "qa-review-gate-provisional-opener"
 BOT_EXTERNAL_ID = "qa-review-gate:bot"
+# A head a person pushed to a bot backport: green, but never the bot pass the auto-approve workflow reads.
+BACKPORT_EXTERNAL_ID = "qa-review-gate:backport"
 OVERRIDE_EXTERNAL_ID = "qa-review-gate:override"
 HUMAN_EXTERNAL_ID = "qa-review-gate:human"
 VERDICT_EXTERNAL_ID = "qa-review-gate:verdict"
@@ -291,7 +295,7 @@ def scope_may_write(runs, base):
     newest = max(runs, key=lambda run: run.get("id", 0), default=None)
     if not newest or kind(newest) == SCOPE_EXTERNAL_ID:
         return True
-    if kind(newest) in (OVERRIDE_EXTERNAL_ID, BOT_EXTERNAL_ID, HUMAN_EXTERNAL_ID):
+    if kind(newest) in (OVERRIDE_EXTERNAL_ID, BOT_EXTERNAL_ID, HUMAN_EXTERNAL_ID, BACKPORT_EXTERNAL_ID):
         return False
     return base_of(newest) != base
 
@@ -396,11 +400,26 @@ def decide_bot(event, bots, check_name, test_check="qa-test-run", passed_before=
             "pr_number": pr.get("number")}
 
 
+def backport_pass(decision, pr, check_name):
+    """`decision` with its `qa-review` check replaced by a green one: the source PR was reviewed
+    on main. The `qa-test-run` check of `decision` stays as it is."""
+    head = (pr.get("head") or {}).get("sha", "")
+    review = {"name": check_name, "head_sha": head, "conclusion": "success", "external_id": BACKPORT_EXTERNAL_ID,
+              "title": "QA review: loft-bot backport, reviewed on the source PR",
+              "summary": "A person pushed to this backport. The source PR was reviewed on main, so the QA "
+                         "review passes. A panel verdict of `block` still turns this check red.\n\n"
+                         f"PR: {pr.get('html_url', '')}"}
+    kept = [c for c in decision.get("checks") or [] if c["name"] != check_name]
+    rest = {k: v for k, v in decision.items() if k not in ("skip", "checks")}
+    return {**rest, "checks": [review, *kept], "request_qa_review": False, "pr_number": pr.get("number")}
+
+
 def decide_pull_request(event, repo, token, bots, qa_paths, check_name, test_check="qa-test-run",
-                        passed_before=lambda sha: False):
+                        passed_before=lambda sha: False, backports_pass=False):
     """A pull_request event: the trusted-bot pass first, then the QA-scope pass for any other
     PR. A trusted bot PR whose exemption was declined is graded like any other PR, so its head
-    never stays without a check."""
+    never stays without a check. With `backports_pass`, a person's push on a `backport/` bot PR
+    gets a green `qa-review` (BACKPORT_EXTERNAL_ID); its `qa-test-run` is graded as before."""
     decision = decide_bot(event, bots, check_name, test_check, passed_before=passed_before)
     if "skip" not in decision:
         return decision
@@ -414,10 +433,11 @@ def decide_pull_request(event, repo, token, bots, qa_paths, check_name, test_che
     approved = approved_backport(pr, repo, token, bots, check_name, test_check) if event.get("action") == "synchronize" else None
     if approved:
         return {"checks": approved, "request_qa_review": False, "pr_number": pr.get("number")}
-    carried = carry_override(event, repo, token, qa_paths, check_name, test_check)
-    if carried:
-        return carried
-    return decide_scope(event, repo, token, qa_paths, check_name, test_check)
+    decision = (carry_override(event, repo, token, qa_paths, check_name, test_check)
+                or decide_scope(event, repo, token, qa_paths, check_name, test_check))
+    if backports_pass and event.get("action") == "synchronize" and bots.get(bot_pr(pr, bots)) == "backport/":
+        return backport_pass(decision, pr, check_name)
+    return decision
 
 
 def carry_override(event, repo, token, qa_paths, check_name, test_check="qa-test-run"):
@@ -616,6 +636,8 @@ def collect_review(event, repo, token, panel_login, check_name, test_check="qa-t
                         "the panel reviews the new base"}
     graded = from_actions(gh_api([f"repos/{repo}/commits/{head}/check-runs?check_name={check_name}&filter=all&per_page=100"], token).get("check_runs"))
     newest = max(graded, key=lambda run: run.get("id", 0), default=None)
+    if newest and kind(newest) == BACKPORT_EXTERNAL_ID and decision["check"]["conclusion"] != "failure":
+        return {"skip": "a person's push on a bot backport passed qa-review; only a panel `block` replaces it"}
     if (newest and kind(newest) == SCOPE_EXTERNAL_ID and newest.get("conclusion") == "success"
             and base_of(newest) == decision["base_ref"]):
         # A /vcluster-review on a PR with no QA-owned path is advice: it must not block the PR,
@@ -1509,7 +1531,7 @@ def apply(decision, repo, token, qa_team, run_url, panel_login="loft-bot"):
                 continue
             since = max((run.get("id", 0) for run in runs), default=0)
         external_id = OPENER_EXTERNAL_ID if check["name"] == decision.get("opener_name") else check.get("external_id") or ""
-        if external_id not in (OVERRIDE_EXTERNAL_ID, BOT_EXTERNAL_ID, HUMAN_EXTERNAL_ID):
+        if external_id not in (OVERRIDE_EXTERNAL_ID, BOT_EXTERNAL_ID, HUMAN_EXTERNAL_ID, BACKPORT_EXTERNAL_ID):
             external_id = with_base(external_id, decision.get("base_ref", ""))
         # An out-of-scope pass comes back by itself on the next commit; every other result does not.
         note = "" if "out of scope" in check["title"] else (
@@ -1592,7 +1614,8 @@ def main():
                                        parse_bots(os.environ.get("INPUT_BOT_PRS", DEFAULT_BOTS)),
                                        parse_paths(os.environ.get("INPUT_QA_PATHS", DEFAULT_QA_PATHS)),
                                        check_name, test_check,
-                                       passed_before=lambda sha: wait_for_bot_pass(repo, sha, check_name, token))
+                                       passed_before=lambda sha: wait_for_bot_pass(repo, sha, check_name, token),
+                                       backports_pass=os.environ.get("INPUT_BACKPORT_PASS", "") == "true")
     elif mode == "sweep":
         number = os.environ.get("INPUT_PR_NUMBER", "").strip()
         if number:
