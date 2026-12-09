@@ -2480,8 +2480,8 @@ def push_after_override(monkeypatch, files, behind_by=0, overridden=("qa-review"
                                                    "summary": "@lead overrode the panel verdict: stack\n\nThis override is for commit `bbbbbbb`."}}]}
             return {"check_runs": []}
         if f"/compare/{BEFORE}...{HEAD}" in args[0]:
-            return {"behind_by": behind_by, "files": [{"filename": f} for f in files]}
-        return {"files": [{"filename": f} for f in files]}
+            return {"behind_by": behind_by, "files": [f if isinstance(f, dict) else {"filename": f} for f in files]}
+        return {"files": [f if isinstance(f, dict) else {"filename": f} for f in files]}
     monkeypatch.setattr(gate, "gh_api", api)
     monkeypatch.setattr(gate, "pr_diff", lambda *a: "")
     return gate.decide_pull_request(event, "o/r", "tok", BOTS, QA_PATHS, "qa-review")
@@ -2499,6 +2499,8 @@ def test_an_override_stays_after_a_push_that_changes_no_qa_owned_file(monkeypatc
 
 @pytest.mark.parametrize("files, behind_by, overridden, action", [
     (["e2e/test_core/a_test.go"], 0, ("qa-review", "qa-test-run"), "synchronize"),  # the push changes a test
+    ([{"filename": "pkg/storage/a_test.go", "previous_filename": "e2e/test_core/a_test.go"}], 0,
+     ("qa-review", "qa-test-run"), "synchronize"),                                  # the push moves a test out of e2e
     (["pkg/a.go"], 2, ("qa-review", "qa-test-run"), "synchronize"),                 # a force push or rebase
     (["pkg/a.go"], 0, ("qa-review",), "synchronize"),                               # only one check was overridden
     (["pkg/a.go"], 0, (), "synchronize"),                                           # no override to carry

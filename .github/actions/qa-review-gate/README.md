@@ -137,7 +137,10 @@ the next gate run of any mode.
 
 An override stays after a push that only adds commits and changes no file under a QA-owned
 path (`qa-paths`): the gate repeats it on the new head and says which head it came from. A
-push that changes a QA-owned file, a force push or a rebase resets both checks, as before.
+push that changes a QA-owned file or moves one out of a QA-owned path, a force push or a
+rebase resets both checks, as before. A merge of the base branch into the PR ("Update
+branch") usually resets them too: the compare then lists every file the base branch
+changed, and that often includes a QA-owned file.
 
 A `/test-e2e` run on a fork PR dispatches the base branch's workflow, so the run's own
 `head_sha` is the base commit. The gate reads the PR and the tested commit from the run-name

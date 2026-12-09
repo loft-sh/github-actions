@@ -391,9 +391,11 @@ def carry_override(event, repo, token, qa_paths, check_name, test_check="qa-test
         compare = gh_api([f"repos/{repo}/compare/{before}...{head}"], token)
     except GateError:
         return None
-    files = [f.get("filename", "") for f in compare.get("files") or []]
+    listed = compare.get("files") or []
+    # Both names: a rename out of a QA-owned path lists the old path only as previous_filename.
+    files = [n for f in listed for n in (f.get("filename", ""), f.get("previous_filename")) if n]
     # behind_by: a force push or rebase makes the three-dot compare miss what the push removed.
-    if compare.get("behind_by") != 0 or len(files) >= COMPARE_FILE_CAP or qa_owned(files, qa_paths):
+    if compare.get("behind_by") != 0 or len(listed) >= COMPARE_FILE_CAP or qa_owned(files, qa_paths):
         return None
     carry = f"Carried from `{before[:7]}`: the push to `{head[:7]}` changed no file under a QA-owned path."
     return {"checks": [{"name": name, "head_sha": head, "conclusion": "success", "external_id": OVERRIDE_EXTERNAL_ID,
