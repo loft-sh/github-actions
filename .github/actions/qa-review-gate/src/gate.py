@@ -764,9 +764,12 @@ def spec_chains(source):
     `DescribeTable` encloses the lines below it that are indented deeper. The containers are
     None when one of them has no title on its own line (gofmt may put it on the next line, or
     it is computed): then the spec's place is not known."""
-    chains, stack = {}, []
+    chains, stack, quoted = {}, [], False
     for number, raw in enumerate(source.splitlines(), 1):
-        if not raw.strip():
+        # A raw string (a YAML manifest in backticks) has its own indentation: skip its lines.
+        # ponytail: an odd backtick count flips it, so a lone backtick in a comment misleads it.
+        inside, quoted = quoted, quoted ^ (raw.count("`") % 2 == 1)
+        if inside or not raw.strip():
             continue
         indent = len(raw) - len(raw.lstrip("\t"))
         while stack and stack[-1][0] >= indent:
