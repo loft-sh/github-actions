@@ -1417,7 +1417,8 @@ def mirror_status(repo, head, name, token, run_url, wrote=0, sleep=time.sleep):
     if not newest:
         return
     gh_api([f"repos/{repo}/statuses/{head}", "-X", "POST"], token, {
-        "state": "success" if newest.get("conclusion") == "success" else "failure",
+        # action_required waits for a person (a reply, /qa-review human, /test-e2e): yellow, not red.
+        "state": {"success": "success", "action_required": "pending"}.get(newest.get("conclusion"), "failure"),
         "context": name, "description": ((newest.get("output") or {}).get("title") or "")[:140],
         "target_url": newest.get("html_url") or run_url,
     })

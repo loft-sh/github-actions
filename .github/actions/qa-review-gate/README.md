@@ -246,9 +246,10 @@ It repeats each check-run as a commit status with the same name. GitHub puts a c
 from the API into the oldest `github-actions` check suite of the commit. When the workflow
 of that suite runs again on the commit (an edited PR, a cancelled run), GitHub hides the
 suite, and the required check shows "Expected - Waiting for status to be reported" for
-ever. A commit status belongs to no suite. The status is `success` for a green check-run
-and `failure` for any other result; its text is the check title and its link opens the
-check-run.
+ever. A commit status belongs to no suite. The status is `success` for a green check-run,
+`pending` for one that waits for a person (`action_required`: a reply, `/qa-review human`,
+`/test-e2e`) and `failure` for any other result. A `pending` status still blocks the merge.
+The status text is the check title and its link opens the check-run.
 
 GitHub wants both to pass when a check-run and a status share a required name. Each write
 of the gate updates both, so they agree. A check-run changed by a caller on `v1`, which
