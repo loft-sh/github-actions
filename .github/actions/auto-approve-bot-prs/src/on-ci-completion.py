@@ -137,7 +137,8 @@ def eligible(pr, repo, sha, authors, skip_labels):
 
 def bot_pass(runs):
     """Leave the head for a person unless the QA review gate gave it the bot pass.
-    The gate gives that pass only to a head the bot itself made; a head a person added to
+    The gate gives that pass only to a head the bot itself made, or to a rebase that left
+    the diff unchanged; a head a person added to
     the backport gets a scope pass, a verdict or an override instead. A repo without the
     gate has no such run, and nothing changes there."""
     own = [c for c in runs if c["name"] == QA_REVIEW and c["app"]["id"] == GITHUB_ACTIONS_APP]

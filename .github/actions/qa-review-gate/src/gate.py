@@ -33,7 +33,8 @@ Event shapes, all read from GITHUB_EVENT_PATH:
   reviewed on main; a flake-fixer PR (`vcluster-qa-bot[bot]`, `flake-fixer/`) ran the QA review
   itself. On the head the bot opened the PR with, both check-runs complete as success at once,
   so the repo's auto-approve workflow can approve it. A later head of a backport keeps the pass
-  while `vcluster-bot-approver` has approved the PR (a rebase, a conflict fix). Any other later
+  while the approval of `vcluster-bot-approver` is on it: GitHub moves that approval to a new
+  head only when the push left the diff unchanged (a rebase). Any other later
   head, whoever pushed it, gets no free pass: the gate grades it like a PR a person opened. A diff with no QA-owned path passes
   both checks; a diff with one gets the checks that wait for the panel and the e2e run. (A bot
   backport keeps the original author on its commits, so authorship cannot tell a bot push from
@@ -172,18 +173,24 @@ def bot_checks(pr, login, prefix, check_name, test_check):
 
 
 def approved_backport(pr, repo, token, bots, check_name, test_check):
-    """The bot pass for an automated backport that holds the approval of BACKPORT_APPROVER, or
-    None. The approval stays through later pushes, so a rebase or a conflict fix keeps the pass."""
+    """The bot pass for an automated backport whose approval by BACKPORT_APPROVER is on this
+    head, or None. The release branches dismiss a stale approval, so GitHub moves the approval
+    to a new head only when the push left the diff unchanged (a rebase): a conflict fix that
+    changes the diff loses the approval and goes to the panel."""
     login = bot_pr(pr, bots)
     if login is None or bots[login] != "backport/":
         return None
-    pages = gh_api([f"repos/{repo}/pulls/{pr.get('number')}/reviews?per_page=100", "--paginate", "--slurp"], token)
-    states = [r.get("state") for page in pages for r in page
-              if (r.get("user") or {}).get("login") == BACKPORT_APPROVER and r.get("state") != "COMMENTED"]
-    if not states or states[-1] != "APPROVED":
+    try:
+        pages = gh_api([f"repos/{repo}/pulls/{pr.get('number')}/reviews?per_page=100", "--paginate", "--slurp"], token)
+    except GateError:
+        return None
+    reviews = [r for page in pages for r in page
+               if (r.get("user") or {}).get("login") == BACKPORT_APPROVER and r.get("state") != "COMMENTED"]
+    head = (pr.get("head") or {}).get("sha", "")
+    if not reviews or reviews[-1].get("state") != "APPROVED" or reviews[-1].get("commit_id") != head:
         return None
     checks = bot_checks(pr, login, bots[login], check_name, test_check)
-    return [{**c, "summary": c["summary"] + f"\n\n@{BACKPORT_APPROVER} approved this backport, so a later push keeps the pass."}
+    return [{**c, "summary": c["summary"] + f"\n\n@{BACKPORT_APPROVER}'s approval is on this head: the push left the diff unchanged."}
             for c in checks]
 
 
@@ -403,7 +410,8 @@ def decide_pull_request(event, repo, token, bots, qa_paths, check_name, test_che
     if current != graded:
         # A queued `opened` job must not green a head the PR has since retargeted.
         return {"skip": f"PR now targets {current}, not {graded}; the retarget event grades it"}
-    approved = approved_backport(pr, repo, token, bots, check_name, test_check)
+    # Only where the head moves: an `edited` or `reopened` event must not replace a verdict.
+    approved = approved_backport(pr, repo, token, bots, check_name, test_check) if event.get("action") == "synchronize" else None
     if approved:
         return {"checks": approved, "request_qa_review": False, "pr_number": pr.get("number")}
     carried = carry_override(event, repo, token, qa_paths, check_name, test_check)

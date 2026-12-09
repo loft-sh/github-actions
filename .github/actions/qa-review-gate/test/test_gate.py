@@ -914,8 +914,8 @@ def declined_backport(monkeypatch, files, sender="roehrijn", reviews=(), pr=None
                                     QA_PATHS, "qa-review", passed_before=lambda sha: False)
 
 
-def review_by(login, state):
-    return {"user": {"login": login}, "state": state}
+def review_by(login, state, commit=HEAD):
+    return {"user": {"login": login}, "state": state, "commit_id": commit}
 
 
 def test_a_persons_push_on_a_backport_the_approver_bot_approved_keeps_the_bot_pass(monkeypatch):
@@ -925,17 +925,37 @@ def test_a_persons_push_on_a_backport_the_approver_bot_approved_keeps_the_bot_pa
     assert [(c["name"], c["conclusion"], c["head_sha"], c["external_id"]) for c in decision["checks"]] == [
         ("qa-review", "success", HEAD, gate.BOT_EXTERNAL_ID), ("qa-test-run", "success", HEAD, gate.BOT_EXTERNAL_ID)]
     assert decision["checks"][0]["title"] == "QA review: automated backport, skipped"
-    assert "@vcluster-bot-approver approved" in decision["checks"][0]["summary"]
+    assert "@vcluster-bot-approver's approval is on this head" in decision["checks"][0]["summary"]
 
 
 @pytest.mark.parametrize("reviews", [
     [],
     [review_by("roehrijn", "APPROVED")],
     [review_by("vcluster-bot-approver", "APPROVED"), review_by("vcluster-bot-approver", "DISMISSED")],
+    [review_by("vcluster-bot-approver", "APPROVED", commit=OTHER)],  # read before GitHub dismissed it
 ])
 def test_a_backport_without_the_approver_bots_standing_approval_waits_for_the_panel(monkeypatch, reviews):
     decision = declined_backport(monkeypatch, ["e2e/suite_test.go"], "roehrijn", reviews)
     assert next(c for c in decision["checks"] if c["name"] == "qa-review")["conclusion"] == "action_required"
+
+
+@pytest.mark.parametrize("action", ["edited", "reopened"])
+def test_an_edit_of_an_approved_backport_does_not_write_the_bot_pass(monkeypatch, action):
+    # The head did not move: a panel verdict or a request for a person on it must stay.
+    pr = {**backport_pr(), "base": {"sha": BASE, "ref": "release-5.0"}}
+    asked = []
+    monkeypatch.setattr(gate, "gh_api", lambda args, token, payload=None: asked.append(args[0]) or pr)
+    monkeypatch.setattr(gate, "decide_scope", lambda *a, **k: {"skip": "scope"})
+    assert gate.decide_pull_request(backport_event(pr, sender="roehrijn", action=action), "o/r", "tok", BOTS,
+                                    QA_PATHS, "qa-review") == {"skip": "scope"}
+    assert not any("/reviews" in a for a in asked)
+
+
+def test_a_failed_read_of_the_reviews_leaves_the_head_to_the_scope_check(monkeypatch):
+    def api(args, token, payload=None):
+        raise gate.GateError("boom")
+    monkeypatch.setattr(gate, "gh_api", api)
+    assert gate.approved_backport(backport_pr(), "o/r", "tok", BOTS, "qa-review", "qa-test-run") is None
 
 
 def test_the_approver_bots_approval_passes_only_a_backport(monkeypatch):
