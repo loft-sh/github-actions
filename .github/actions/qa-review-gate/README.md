@@ -124,7 +124,9 @@ at once on the opened head and on the bot's import fix, when that fix builds on 
 this gate already passed (the import fix's job waits up to five minutes for the opened
 head's pass, since the two jobs run in either order) (the bot commits on the branch tip, so a person's edit
 underneath would ride along), and the repo's auto-approve workflow can approve it
-without waiting on the panel. Any other head has no check-runs until the panel's verdict
+without waiting on the panel. A later head of a backport that `vcluster-bot-approver`
+has approved keeps the pass: a rebase or a person's conflict fix does not send it to the
+panel. Any other head has no check-runs until the panel's verdict
 and the e2e report grade it like any other PR.
 (Commit authorship cannot tell the two apart: a bot backport keeps the original
 author.)

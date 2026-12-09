@@ -199,7 +199,9 @@ The backport workflow's AI pass labels its PRs `backport-ai-resolved`, so a
 caller that wants AI-written backports reviewed passes
 `skip-labels: backport-ai-resolved`.
 
-A backport head that a person pushed is also left for a person. In a repo that
+A backport head that a person pushed is also left for a person, unless the PR
+already holds this approver's approval (the gate then keeps its bot pass on a
+later head, ENGQA-1983). In a repo that
 runs the QA review gate (`qa-review-gate`), the gate gives its bot pass
 (`qa-review` from GitHub Actions with the external id `qa-review-gate:bot`) only
 to a head the bot itself made. When the newest `qa-review` run on the head is

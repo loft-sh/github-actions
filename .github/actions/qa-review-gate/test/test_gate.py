@@ -899,17 +899,49 @@ def test_main_sweep_mode_with_a_pr_number_grades_that_pr(tmp_path, monkeypatch, 
     assert "#12" in capsys.readouterr().out
 
 
-def declined_backport(monkeypatch, files, sender="roehrijn"):
+def declined_backport(monkeypatch, files, sender="roehrijn", reviews=(), pr=None):
     """The decision for a later head of a bot backport that does not take the bot pass."""
-    pr = {**backport_pr(), "base": {"sha": BASE, "ref": "release-5.0"}}
+    pr = {**(pr or backport_pr()), "base": {"sha": BASE, "ref": "release-5.0"}}
     def api(args, token, payload=None):
         if args[0] == "repos/o/r/pulls/9444":
             return pr
+        if args[0].startswith("repos/o/r/pulls/9444/reviews"):
+            return [list(reviews)]
         return files_api(files)(args, token, payload)
     monkeypatch.setattr(gate, "gh_api", api)
     monkeypatch.setattr(gate, "pr_diff", lambda *a: "")
     return gate.decide_pull_request(backport_event(pr, sender=sender, action="synchronize"), "o/r", "tok", BOTS,
                                     QA_PATHS, "qa-review", passed_before=lambda sha: False)
+
+
+def review_by(login, state):
+    return {"user": {"login": login}, "state": state}
+
+
+def test_a_persons_push_on_a_backport_the_approver_bot_approved_keeps_the_bot_pass(monkeypatch):
+    # loft-enterprise#9935: a rebase moved the head two days after the approval.
+    decision = declined_backport(monkeypatch, ["e2e/suite_test.go"], "roehrijn", [
+        review_by("vcluster-bot-approver", "APPROVED"), review_by("vcluster-bot-approver", "COMMENTED")])
+    assert [(c["name"], c["conclusion"], c["head_sha"], c["external_id"]) for c in decision["checks"]] == [
+        ("qa-review", "success", HEAD, gate.BOT_EXTERNAL_ID), ("qa-test-run", "success", HEAD, gate.BOT_EXTERNAL_ID)]
+    assert decision["checks"][0]["title"] == "QA review: automated backport, skipped"
+    assert "@vcluster-bot-approver approved" in decision["checks"][0]["summary"]
+
+
+@pytest.mark.parametrize("reviews", [
+    [],
+    [review_by("roehrijn", "APPROVED")],
+    [review_by("vcluster-bot-approver", "APPROVED"), review_by("vcluster-bot-approver", "DISMISSED")],
+])
+def test_a_backport_without_the_approver_bots_standing_approval_waits_for_the_panel(monkeypatch, reviews):
+    decision = declined_backport(monkeypatch, ["e2e/suite_test.go"], "roehrijn", reviews)
+    assert next(c for c in decision["checks"] if c["name"] == "qa-review")["conclusion"] == "action_required"
+
+
+def test_the_approver_bots_approval_passes_only_a_backport(monkeypatch):
+    pr = backport_pr(login="vcluster-qa-bot[bot]", ref="flake-fixer/x")
+    decision = declined_backport(monkeypatch, ["e2e/suite_test.go"], "roehrijn", [review_by("vcluster-bot-approver", "APPROVED")], pr)
+    assert next(c for c in decision["checks"] if c["name"] == "qa-review")["conclusion"] == "action_required"
 
 
 @pytest.mark.parametrize("sender", ["roehrijn", "loft-bot"])
