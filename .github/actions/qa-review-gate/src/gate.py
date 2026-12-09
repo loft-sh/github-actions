@@ -66,6 +66,9 @@ CONCLUSION = {"block": "failure", "pass": "success", "needs_human": "action_requ
               "not_run": "action_required"}
 CLASS_WORDS = {"a": "need a test", "b": "weak test", "c": "no test", "d": "product gap"}
 MEMBER_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
+# Go comments and string, raw string and rune literals, as in backport-fix-imports: a backtick
+# inside a comment, a string or a rune does not open a raw string.
+GO_NOISE = re.compile(r"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|`[^`]*`|'(?:\\.|[^'\\\n])*'""", re.S)
 ADDED_SPEC = re.compile(r'^\+[^+].*\b[FPX]?(?:It|Specify|Entry)\s*\(\s*"((?:[^"\\]|\\.)*)"')
 ADDED_DECLARATION = re.compile(r'^\+[^+].*\b[FPX]?(?:It|Specify|Entry|Describe|Context|When|DescribeTable)\s*\(')
 LITERAL_DECLARATION = re.compile(r'^\+[^+].*\b[FPX]?(?:It|Specify|Entry|Describe|Context|When|DescribeTable)\s*\(\s*"(?:[^"\\]|\\.)*"')
@@ -796,12 +799,14 @@ def spec_chains(source):
     `DescribeTable` encloses the lines below it that are indented deeper. The containers are
     None when one of them has no title on its own line (gofmt may put it on the next line, or
     it is computed): then the spec's place is not known."""
-    chains, stack, quoted = {}, [], False
+    chains, stack, quoted = {}, [], set()
+    # A raw string (a YAML manifest in backticks) has its own indentation: skip its later lines.
+    for token in GO_NOISE.finditer(source):
+        if token.group().startswith("`"):
+            first = source.count("\n", 0, token.start()) + 1
+            quoted.update(range(first + 1, first + token.group().count("\n") + 1))
     for number, raw in enumerate(source.splitlines(), 1):
-        # A raw string (a YAML manifest in backticks) has its own indentation: skip its lines.
-        # ponytail: an odd backtick count flips it, so a lone backtick in a comment misleads it.
-        inside, quoted = quoted, quoted ^ (raw.count("`") % 2 == 1)
-        if inside or not raw.strip():
+        if number in quoted or not raw.strip():
             continue
         indent = len(raw) - len(raw.lstrip("\t"))
         while stack and stack[-1][0] >= indent:

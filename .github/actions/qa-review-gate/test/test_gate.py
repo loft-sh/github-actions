@@ -1644,6 +1644,12 @@ def test_copied_specs_needs_the_same_enclosing_containers_and_no_extra_copy(monk
     only_it = '@@ -5,0 +6,1 @@\n+\t\tIt("works", func() {})'
     assert copied(manifest("registry mirror"), manifest("ECR"), only_it) == set()
     assert copied(manifest("ECR"), manifest("ECR"), only_it) == {("e2e/a.go", 6)}
+    # A backtick in a comment, a string or a rune opens no raw string: the copy below it stays a copy.
+    def lone(line):
+        return f'var _ = Describe("registry", func() {{\n\tContext("ECR", func() {{\n\t\t{line}\n\t\tx := 1\n\t\t_ = x\n\t\tIt("works", func() {{}})\n\t}})\n}})'
+    for line in ("// a ` in a comment", 'tick := "`"', "tick := '`'", "/* a ` here */"):
+        assert gate.spec_chains(lone(line)) == {6: (("registry", "ECR"), "works")}
+        assert copied(lone(line), lone(line), only_it) == {("e2e/a.go", 6)}
 
 
 def test_spec_chains_reads_the_enclosing_containers_from_the_indentation():
