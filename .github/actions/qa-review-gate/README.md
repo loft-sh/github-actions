@@ -15,7 +15,7 @@ whose body ends with one marker line:
 |---|---|---|
 | `block` | failure | a confirmed class a/c/d finding: a test is needed, missing, or the product has a gap |
 | `pass` | success | nothing blocks |
-| `needs_human` | action_required, PR assigned to its author | a class b finding (an open question alone leaves the verdict a pass); the author answers the panel, or tags QA with `/qa-review human` |
+| `needs_human` | action_required, PR assigned to its author | a class b finding (an open question alone leaves the verdict a pass); the author replies in the panel's threads and comments `/qa-review human`, and a QA engineer decides (the panel does not read replies) |
 | `not_run` | action_required | the QA lanes did not run on this PR; neutral would count as passed once the check is required |
 
 A marker whose `head` is not the PR's current head is ignored, so an old review
@@ -124,7 +124,11 @@ at once on the opened head and on the bot's import fix, when that fix builds on 
 this gate already passed (the import fix's job waits up to five minutes for the opened
 head's pass, since the two jobs run in either order) (the bot commits on the branch tip, so a person's edit
 underneath would ride along), and the repo's auto-approve workflow can approve it
-without waiting on the panel. Any other head has no check-runs until the panel's verdict
+without waiting on the panel. A later head of a backport keeps the pass while the approval of
+`vcluster-bot-approver` is on that head. The release branches dismiss a stale approval, so
+GitHub moves the approval to a new head only when the push left the diff unchanged (a
+rebase). A person's conflict fix that changes the diff loses the approval and goes to the
+panel. Any other head has no check-runs until the panel's verdict
 and the e2e report grade it like any other PR.
 (Commit authorship cannot tell the two apart: a bot backport keeps the original
 author.)
@@ -134,6 +138,13 @@ does not replace it (the gate skips the write and says so in the log). Whenever 
 finds an override on a head, it also makes sure the newest run of that name shows it: a
 result that landed during a write, or one whose repair failed, is patched to the override on
 the next gate run of any mode.
+
+An override stays after a push that only adds commits and changes no file under a QA-owned
+path (`qa-paths`): the gate repeats it on the new head and says which head it came from. A
+push that changes a QA-owned file or moves one out of a QA-owned path, a force push or a
+rebase resets both checks, as before. A merge of the base branch into the PR ("Update
+branch") usually resets them too: the compare then lists every file the base branch
+changed, and that often includes a QA-owned file.
 
 A `/test-e2e` run on a fork PR dispatches the base branch's workflow, so the run's own
 `head_sha` is the base commit. The gate reads the PR and the tested commit from the run-name
@@ -197,6 +208,17 @@ for every PR that adds a spec to it. List its path in `parked-paths`: new specs 
 it are not required, and the run log names each file that was left out. Remove the path when a
 workflow runs the suite again.
 
+`unselected-labels` (`artifact=label`) names a Ginkgo label that neither the PR run nor
+`/test-e2e` of that report tree can select (loft-enterprise: `ginkgo-report=non-default`,
+its filter always ends with `&& !non-default`). On an automated backport, a new spec with that
+label that no run attempted is listed in the summary and does not turn `qa-test-run` red, but
+only when the source PR (the `pr-<n>` at the end of the backport branch, repeated or not) added
+the same spec: the same file, text and enclosing `Describe`/`Context`/`When` containers (read
+from both files by indentation), no more often than the source PR added it. A spec written
+while resolving conflicts, a spec that ran and failed, and any spec on another PR still
+count. So does every spec when the match cannot be established: the source PR or a file
+cannot be read or parsed, or a container has no title on its own line. Leave a tree out when its `/test-e2e` can select the label (vcluster-pro OSS).
+
 A repo whose e2e workflows each test one source tree lists them in `report-trees`
 (`artifact=path-prefix`; vcluster-pro: `ginkgo-report=` for Pro and
 `oss-ginkgo-report=staging/github.com/loft-sh/vcluster/` for OSS). Each run grades the
@@ -217,6 +239,7 @@ warning and stays green.
 Every check-run but an out-of-scope pass ends its summary with "This result is for commit
 `<sha>` only. A new commit resets this check.": a check-run belongs to one commit, and an
 author who pushes after a review or an e2e run must ask for them again.
+An override says instead which push keeps it.
 A green `qa-review` from a verdict or an override also says that the check does not replace an approval:
 the PR still needs an approving review from a teammate.
 
@@ -227,9 +250,10 @@ It repeats each check-run as a commit status with the same name. GitHub puts a c
 from the API into the oldest `github-actions` check suite of the commit. When the workflow
 of that suite runs again on the commit (an edited PR, a cancelled run), GitHub hides the
 suite, and the required check shows "Expected - Waiting for status to be reported" for
-ever. A commit status belongs to no suite. The status is `success` for a green check-run
-and `failure` for any other result; its text is the check title and its link opens the
-check-run.
+ever. A commit status belongs to no suite. The status is `success` for a green check-run,
+`pending` for one that waits for a person (`action_required`: a reply, `/qa-review human`,
+`/test-e2e`) and `failure` for any other result. A `pending` status still blocks the merge.
+The status text is the check title and its link opens the check-run.
 
 GitHub wants both to pass when a check-run and a status share a required name. Each write
 of the gate updates both, so they agree. A check-run changed by a caller on `v1`, which
@@ -265,26 +289,27 @@ checkout and the event filter.
 
 <!-- AUTO-DOC-INPUT:START - Do not remove or modify this section -->
 
-|        INPUT         |  TYPE  | REQUIRED |                                      DEFAULT                                       |                                                                                                                                     DESCRIPTION                                                                                                                                     |
-|----------------------|--------|----------|------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| base-bound-workflows | string |  false   |                                                                                    |  Comma-separated file names of e2e workflows <br>whose suite depends on the PR <br>base (vcluster-pro: e2e.yaml). A dispatch run of <br>one counts only when its run-name <br>ends with `onto <base-ref>`. Empty: a dispatch <br>run that names no base counts <br>for any base.    |
-|       bot-prs        | string |  false   |              `"loft-bot:backport/,vcluster-qa-bot[bot]:flake-fixer/"`              |                                                                               Comma-separated login:branch-prefix pairs whose PRs pass <br>both check-runs on every head the <br>bot itself pushed.                                                                                 |
-|   caller-workflow    | string |  false   |                                                                                    |                                           sweep mode without pr-number: the caller <br>workflow to start per PR, as <br>github.workflow_ref (owner/repo/.github/workflows/<file>@<ref>). Only this listing job <br>needs actions: write.                                            |
-|      check-name      | string |  false   |                                   `"qa-review"`                                    |                                                                                                                           Name of the verdict check-run.                                                                                                                            |
-|    e2e-workflows     | string |  false   |                                                                                    |                                     Comma-separated names of the e2e workflows <br>whose runs count for the test-run <br>check: the same list as the <br>caller's workflow_run trigger. Empty: only the <br>workflow of the run that finished.                                      |
-|     github-token     | string |  false   |                              `"${{ github.token }}"`                               |                                Token for gh. The calling job <br>must grant checks: write, statuses: write <br>and pull-requests: write; ci mode also <br>needs actions: read, the sweep listing <br>(sweep mode without pr-number) actions: write.                                 |
-|         mode         | string |   true   |                                                                                    | "review" (pull_request_review event), "comment" (issue_comment event), "ci" (workflow_run event of the e2e workflow), <br>"bot" (pull_request event: trusted bot PRs and the QA-scope check) or "sweep" (workflow_dispatch: the QA-scope check for every open PR without a check).  |
-|      org-token       | string |  false   |                                                                                    |                                                                              Token with read:org, used only to <br>read override-teams membership. GITHUB_TOKEN cannot; empty <br>disables the teams.                                                                               |
-|   override-logins    | string |  false   |                                                                                    |                                                                                              Comma-separated logins allowed to run /qa-review <br>override, on top of override-teams.                                                                                               |
-|    override-teams    | string |  false   |       `"loft-sh/eng-tech-leads,loft-sh/eng-staff-engineers,loft-sh/eng-qa"`        |                                                                                Comma-separated org/slug teams whose members may <br>run /qa-review override. Membership is read <br>with org-token.                                                                                 |
-|     panel-login      | string |  false   |                                    `"loft-bot"`                                    |                                                                                                     Login that posts the panel review. <br>Reviews by anyone else are ignored.                                                                                                      |
-|     parked-paths     | string |  false   |                                                                                    |                                  Comma-separated glob patterns (the qa-paths syntax) of e2e <br>suites that no CI runs. New <br>specs in a file under one <br>are not required by the test-run <br>check. Empty: every new spec is <br>required.                                    |
-|      pr-number       | string |  false   |                                                                                    |                                                             sweep mode: grade this one PR <br>under its head queue. Empty: list <br>the open PRs lacking a check <br>and start one run of caller-workflow <br>per PR.                                                               |
-|       qa-paths       | string |  false   | `"e2e*/**,staging/github.com/loft-sh/vcluster/e2e/**,.github/workflows/e2e*.yaml"` |                                                        Comma-separated glob patterns of the QA-owned <br>paths the review panel runs on. <br>A PR that touches none of <br>them passes both check-runs as out <br>of scope.                                                         |
-|       qa-team        | string |  false   |                                 `"loft-sh/eng-qa"`                                 |                                                                                           org/slug of the team asked for <br>a review on /qa-review human. Empty <br>skips the request.                                                                                             |
-|      queued-sha      | string |  false   |                                                                                    |                                         sweep mode with pr-number: the head <br>the calling job queued for (the reusable workflow resolves it before the queue). <br>The run grades the PR only <br>while it still sits on that <br>head.                                           |
-|     report-trees     | string |  false   |                                 `"ginkgo-report="`                                 |                                     Comma-separated artifact=path-prefix pairs: which Ginkgo report <br>artifact covers which source tree. One <br>tree by default; vcluster-pro adds oss-ginkgo-report=staging/github.com/loft-sh/vcluster/.                                       |
-|   test-check-name    | string |  false   |                                  `"qa-test-run"`                                   |                                                                                                 Name of the check-run that says <br>whether the new e2e specs ran <br>and passed.                                                                                                   |
+|        INPUT         |  TYPE  | REQUIRED |                                      DEFAULT                                       |                                                                                                                                                                       DESCRIPTION                                                                                                                                                                        |
+|----------------------|--------|----------|------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| base-bound-workflows | string |  false   |                                                                                    |                                     Comma-separated file names of e2e workflows <br>whose suite depends on the PR <br>base (vcluster-pro: e2e.yaml). A dispatch run of <br>one counts only when its run-name <br>ends with `onto <base-ref>`. Empty: a dispatch <br>run that names no base counts <br>for any base.                                      |
+|       bot-prs        | string |  false   |              `"loft-bot:backport/,vcluster-qa-bot[bot]:flake-fixer/"`              |                                                                                                                  Comma-separated login:branch-prefix pairs whose PRs pass <br>both check-runs on every head the <br>bot itself pushed.                                                                                                                   |
+|   caller-workflow    | string |  false   |                                                                                    |                                                                             sweep mode without pr-number: the caller <br>workflow to start per PR, as <br>github.workflow_ref (owner/repo/.github/workflows/<file>@<ref>). Only this listing job <br>needs actions: write.                                                                               |
+|      check-name      | string |  false   |                                   `"qa-review"`                                    |                                                                                                                                                              Name of the verdict check-run.                                                                                                                                                              |
+|    e2e-workflows     | string |  false   |                                                                                    |                                                                       Comma-separated names of the e2e workflows <br>whose runs count for the test-run <br>check: the same list as the <br>caller's workflow_run trigger. Empty: only the <br>workflow of the run that finished.                                                                         |
+|     github-token     | string |  false   |                              `"${{ github.token }}"`                               |                                                                  Token for gh. The calling job <br>must grant checks: write, statuses: write <br>and pull-requests: write; ci mode also <br>needs actions: read, the sweep listing <br>(sweep mode without pr-number) actions: write.                                                                    |
+|         mode         | string |   true   |                                                                                    |                                   "review" (pull_request_review event), "comment" (issue_comment event), "ci" (workflow_run event of the e2e workflow), <br>"bot" (pull_request event: trusted bot PRs and the QA-scope check) or "sweep" (workflow_dispatch: the QA-scope check for every open PR without a check).                                     |
+|      org-token       | string |  false   |                                                                                    |                                                                                                                Token with read:org, used only to <br>read override-teams membership. GITHUB_TOKEN cannot; empty <br>disables the teams.                                                                                                                  |
+|   override-logins    | string |  false   |                                                                                    |                                                                                                                                Comma-separated logins allowed to run /qa-review <br>override, on top of override-teams.                                                                                                                                  |
+|    override-teams    | string |  false   |       `"loft-sh/eng-tech-leads,loft-sh/eng-staff-engineers,loft-sh/eng-qa"`        |                                                                                                                  Comma-separated org/slug teams whose members may <br>run /qa-review override. Membership is read <br>with org-token.                                                                                                                    |
+|     panel-login      | string |  false   |                                    `"loft-bot"`                                    |                                                                                                                                       Login that posts the panel review. <br>Reviews by anyone else are ignored.                                                                                                                                         |
+|     parked-paths     | string |  false   |                                                                                    |                                                                     Comma-separated glob patterns (the qa-paths syntax) of e2e <br>suites that no CI runs. New <br>specs in a file under one <br>are not required by the test-run <br>check. Empty: every new spec is <br>required.                                                                      |
+|      pr-number       | string |  false   |                                                                                    |                                                                                                sweep mode: grade this one PR <br>under its head queue. Empty: list <br>the open PRs lacking a check <br>and start one run of caller-workflow <br>per PR.                                                                                                 |
+|       qa-paths       | string |  false   | `"e2e*/**,staging/github.com/loft-sh/vcluster/e2e/**,.github/workflows/e2e*.yaml"` |                                                                                          Comma-separated glob patterns of the QA-owned <br>paths the review panel runs on. <br>A PR that touches none of <br>them passes both check-runs as out <br>of scope.                                                                                            |
+|       qa-team        | string |  false   |                                 `"loft-sh/eng-qa"`                                 |                                                                                                                              org/slug of the team asked for <br>a review on /qa-review human. Empty <br>skips the request.                                                                                                                               |
+|      queued-sha      | string |  false   |                                                                                    |                                                                            sweep mode with pr-number: the head <br>the calling job queued for (the reusable workflow resolves it before the queue). <br>The run grades the PR only <br>while it still sits on that <br>head.                                                                             |
+|     report-trees     | string |  false   |                                 `"ginkgo-report="`                                 |                                                                        Comma-separated artifact=path-prefix pairs: which Ginkgo report <br>artifact covers which source tree. One <br>tree by default; vcluster-pro adds oss-ginkgo-report=staging/github.com/loft-sh/vcluster/.                                                                         |
+|   test-check-name    | string |  false   |                                  `"qa-test-run"`                                   |                                                                                                                                    Name of the check-run that says <br>whether the new e2e specs ran <br>and passed.                                                                                                                                     |
+|  unselected-labels   | string |  false   |                                                                                    | Comma-separated artifact=label pairs: a Ginkgo label <br>that neither the PR run nor <br>/test-e2e of that report tree can <br>select. On an automated backport, a <br>new spec with the label that <br>no run attempted does not turn <br>qa-test-run red when the source PR <br>added the same spec. Empty by <br>default: every skipped spec counts.  |
 
 <!-- AUTO-DOC-INPUT:END -->
 

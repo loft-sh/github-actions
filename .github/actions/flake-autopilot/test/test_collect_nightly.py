@@ -45,6 +45,17 @@ def report(*specs, succeeded=None, reasons=None):
 
 
 class SettingsTest(unittest.TestCase):
+    def test_a_reported_path_is_mapped_to_the_tree_and_the_roots_end_in_a_slash(self):
+        with mock.patch.dict(os.environ, {"FLAKE_AUTOPILOT_PATH_MAP": "vendor/github.com/loft-sh/vcluster/=staging/github.com/loft-sh/vcluster/", "FLAKE_AUTOPILOT_TEST_ROOTS": "e2e, staging/github.com/loft-sh/vcluster/e2e/"}):
+            marker = collect_nightly.RUNNER_PATH_MARKER
+            self.assertEqual(collect_nightly.trim_path(f"/home/runner/work{marker}vendor/github.com/loft-sh/vcluster/e2e/coredns/coredns.go"),
+                             "staging/github.com/loft-sh/vcluster/e2e/coredns/coredns.go", "the symlink the report prints becomes the directory the tree has")
+            self.assertEqual(collect_nightly.trim_path(f"/home/runner/work{marker}e2e/x.go"), "e2e/x.go", "a path under no mapped prefix stays")
+            self.assertEqual(collect_nightly.test_roots(), ("e2e/", "staging/github.com/loft-sh/vcluster/e2e/"))
+        with mock.patch.dict(os.environ, {"FLAKE_AUTOPILOT_PATH_MAP": "", "FLAKE_AUTOPILOT_TEST_ROOTS": ""}):
+            self.assertEqual(collect_nightly.trim_path(f"/home/runner/work{marker}e2e/x.go"), "e2e/x.go")
+            self.assertEqual(collect_nightly.test_roots(), ("e2e/",), "the loft-enterprise default when the setting is empty")
+
     def test_the_repositorys_settings_come_from_the_environment_and_fall_back_to_loft_enterprise(self):
         with mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "loft-sh/loft-enterprise"}, clear=False):
             self.assertEqual(collect_nightly.runner_path_marker(), "/loft-enterprise/loft-enterprise/")
@@ -234,6 +245,20 @@ class ParseReportTest(unittest.TestCase):
         self.assertFalse(got["suite_succeeded"])
         self.assertEqual(got["special_failure_reasons"], ["setup failed"])
 
+    def test_suites_ginkgo_never_ran_are_counted_not_treated_as_suite_failures(self):
+        """vcluster-pro runs several suites without --keep-going: after the first failing suite the rest report no specs
+        and only Ginkgo's did-not-run reason, which is a consequence of the failure, not a suite failure of its own."""
+        skipped = {"SuiteSucceeded": False, "SpecReports": [],
+                   "SpecialSuiteFailureReasons": ["Suite did not run because prior suites failed and --keep-going is not set"]}
+        marker = collect_nightly.RUNNER_PATH_MARKER
+        got = parse_report(report(it("a", "failed")) + [{**skipped, "SuitePath": f"/home/runner/work{marker}{p}"} for p in ("e2e/selinux", "e2e/calico", "e2e/customer")])
+        self.assertEqual(got["special_failure_reasons"], [])
+        self.assertEqual(got["suites_not_run"], ["e2e/calico", "e2e/customer", "e2e/selinux"], "named by path, as a suite that never ran has no description")
+        self.assertEqual(got["counts"], {"failed": 1})
+        got = parse_report(report(it("a", "failed")) + [{**skipped, "SpecialSuiteFailureReasons": ["setup failed"]}])
+        self.assertEqual(got["special_failure_reasons"], ["setup failed"], "a real suite failure on an empty suite still counts")
+        self.assertEqual(got["suites_not_run"], [])
+
     def test_null_spec_reports_parse_as_empty(self):
         got = parse_report([{"SuiteSucceeded": False, "SpecialSuiteFailureReasons": ["setup failed"], "SpecReports": None}])
         self.assertEqual(got["specs"], {})
@@ -408,6 +433,31 @@ class DownloadReportTest(unittest.TestCase):
             collect_nightly.download_report("r", 5)
         self.assertEqual(asked, ["repos/r/actions/artifacts/4/zip"], "the OSS suite's artifact, not the default")
 
+    def test_the_platform_image_is_the_sidecar_next_to_the_report_when_the_nightly_records_one(self):
+        digest = "ghcr.io/loft-sh/vcluster-platform@sha256:" + "b" * 64
+        with_it, without = io.BytesIO(), io.BytesIO()
+        with zipfile.ZipFile(with_it, "w") as zf:
+            zf.writestr("report.json", "[]")
+            zf.writestr("platform-image", digest + "\n")
+        with zipfile.ZipFile(without, "w") as zf:
+            zf.writestr("report.json", "[]")
+        blobs = {7: with_it.getvalue(), 8: without.getvalue()}
+
+        def fake_api(path, binary=False):
+            if path.endswith("/artifacts?per_page=100"):
+                run = int(path.split("/runs/")[1].split("/")[0])
+                return {"artifacts": [{"id": run, "name": "ginkgo-report", "expired": False}]} if run in blobs else {"artifacts": []}
+            return blobs[int(path.split("/artifacts/")[1].split("/")[0])]
+        with mock.patch.object(collect_nightly, "gh_api", fake_api):
+            self.assertEqual(collect_nightly.download_platform_image("r", 7), digest)
+            self.assertEqual(collect_nightly.download_platform_image("r", 8), "", "loft-enterprise's nightly records none")
+            self.assertEqual(collect_nightly.download_platform_image("r", 9), "", "no artifact, no image")
+            self.assertEqual(collect_nightly.platform_image_of("r", 7), "", "nothing read along with a report yet")
+            collect_nightly.download_report("r", 7)
+            collect_nightly.download_report("r", 8)
+        self.assertEqual((collect_nightly.platform_image_of("r", 7), collect_nightly.platform_image_of("r", 8)), (digest, ""),
+                         "the nightly is downloaded once: the sidecar is read along with the report")
+
     def test_reads_report_json_from_the_unexpired_artifact_zip(self):
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as zf:
@@ -453,7 +503,7 @@ class ReleaseRunTest(unittest.TestCase):
     def test_the_script_hands_the_release_to_the_build_and_a_run_on_main_has_none(self):
         seen = []
 
-        def fake_build(repo, workflow, count, run_id=None, latest_report=None, release=None):
+        def fake_build(repo, workflow, count, run_id=None, latest_report=None, release=None, latest_platform_image=""):
             seen.append(release)
             return {"failures": []}
         with tempfile.TemporaryDirectory() as d, mock.patch.object(collect_nightly, "build", fake_build), \
@@ -466,6 +516,28 @@ class ReleaseRunTest(unittest.TestCase):
         self.assertEqual(seen, [{"ref": "v5.0.0-rc.7", "branch": "release-5.0", "forked_at": "t"}, None, None],
                          "the workflow passes the ref of every run; only a release branch makes it a release run")
 
+    def test_the_script_reads_the_platform_image_beside_the_report_it_was_handed(self):
+        seen = []
+
+        def fake_build(repo, workflow, count, run_id=None, latest_report=None, release=None, latest_platform_image=""):
+            seen.append(latest_platform_image)
+            return {"failures": []}
+        digest = "ghcr.io/loft-sh/vcluster-platform@sha256:" + "a" * 64
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(collect_nightly, "build", fake_build), \
+                contextlib.redirect_stderr(io.StringIO()):
+            report_path = os.path.join(d, "report.json")
+            with open(report_path, "w") as f:
+                json.dump({"SuiteSucceeded": False, "SpecReports": []}, f)
+            argv = ["collect_nightly.py", "--run-id", "500", "--latest-report", report_path, "--out", os.path.join(d, "nightly.json")]
+            with mock.patch.object(sys, "argv", argv):
+                collect_nightly.main()
+            with open(os.path.join(d, "platform-image"), "w") as f:
+                f.write(digest + "\n")
+            with mock.patch.object(sys, "argv", argv):
+                collect_nightly.main()
+        self.assertEqual(seen, ["", digest], "the nightly workflow fetches the artifact and hands the report in, so the collector "
+                                            "never downloads the artifact that holds the image; it reads the file next to the report")
+
 
 class BuildWithRunIdTest(unittest.TestCase):
     """--run-id classifies that run against the scheduled runs created before it."""
@@ -473,6 +545,25 @@ class BuildWithRunIdTest(unittest.TestCase):
     def api_run(self, run_id, created, event="schedule", conclusion="failure"):
         return {"id": run_id, "html_url": f"https://x/runs/{run_id}", "created_at": created,
                 "head_sha": f"sha{run_id}", "conclusion": conclusion, "event": event}
+
+    def test_the_image_beside_the_handed_report_is_the_target_run_s(self):
+        target = self.api_run(500, "2026-10-27T00:00:00Z", event="workflow_dispatch")
+
+        def fake_api(path, binary=False):
+            if path.endswith("/actions/runs/500"):
+                return target
+            if "/workflows/" in path:
+                return {"workflow_runs": []}
+            if path.endswith("/jobs?per_page=100"):
+                return {"jobs": []}
+            raise AssertionError(path)
+        digest = "ghcr.io/loft-sh/vcluster-platform@sha256:" + "b" * 64
+        with mock.patch.object(collect_nightly, "gh_api", fake_api), \
+             mock.patch.object(collect_nightly, "download_report", lambda repo, run_id: self.fail("the report was handed in")):
+            pro = build("loft-sh/vcluster-pro", "e2e-nightly.yaml", 3, run_id="500", latest_report=report(it("x", "failed")), latest_platform_image=digest)
+            le = build("loft-sh/loft-enterprise", "e2e-ginkgo-nightly.yaml", 3, run_id="500", latest_report=report(it("x", "failed")))
+        self.assertEqual((pro["latest_run"]["platform_image"], le["latest_run"]["platform_image"]), (digest, ""),
+                         "the reruns and the verification get the digest the nightly tested; a nightly that records none hands them nothing")
 
     def test_target_first_then_older_scheduled_runs_and_latest_report_reused(self):
         target = self.api_run(500, "2026-10-27T00:00:00Z", event="workflow_dispatch")

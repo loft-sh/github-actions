@@ -32,6 +32,21 @@ def report_artifact():
     return setting("REPORT_ARTIFACT", REPORT_ARTIFACT)
 
 
+def test_roots():
+    """The directories a flake fix may change, comma-separated in `FLAKE_AUTOPILOT_TEST_ROOTS`, each ending in a slash:
+    `e2e/` alone in loft-enterprise, `e2e/` and the staged OSS tests in vcluster-pro."""
+    roots = [r.strip() for r in setting("TEST_ROOTS", "e2e/").split(",") if r.strip()]
+    return tuple(r if r.endswith("/") else r + "/" for r in roots) or ("e2e/",)
+
+
+def path_map():
+    """Path prefixes a report prints differently from the tree, `from=to` pairs comma-separated in
+    `FLAKE_AUTOPILOT_PATH_MAP`. vcluster-pro reports its staged OSS specs under `vendor/.../vcluster/`, a symlink the
+    GitHub API cannot read, while the files live under `staging/.../vcluster/`."""
+    pairs = [p.split("=", 1) for p in setting("PATH_MAP", "").split(",") if "=" in p]
+    return [(a.strip(), b.strip()) for a, b in pairs if a.strip()]
+
+
 def repo_name(repo=None):
     """The name of `owner/name`, the repository the workflow runs in when none is given."""
     return (repo or os.environ.get("GITHUB_REPOSITORY") or "loft-sh/loft-enterprise").rsplit("/", 1)[-1]
@@ -208,14 +223,56 @@ def run_jobs(repo, run_id):
 DOWNLOAD_ERRORS = (subprocess.CalledProcessError, zipfile.BadZipFile, KeyError, ValueError)
 
 
-def download_report(repo, run_id):
+PLATFORM_IMAGE_FILE = "platform-image"  # next to report.json when the nightly records the image digest it tested
+
+
+def report_artifact_blob(repo, run_id):
+    """The bytes of the run's report artifact, None without one."""
     arts = gh_api(f"repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100")["artifacts"]
     match = [a for a in arts if a["name"] == report_artifact() and not a["expired"]]
-    if not match:
+    return gh_api(f"repos/{repo}/actions/artifacts/{match[0]['id']}/zip", binary=True) if match else None
+
+
+_PLATFORM_IMAGES = {}  # (repo, run id) -> the sidecar read along with the report, so the nightly is downloaded once
+
+
+def sidecar(zf, name):
+    return zf.read(name).decode("utf-8", "replace").strip() if name in zf.namelist() else ""
+
+
+def download_report(repo, run_id):
+    blob = report_artifact_blob(repo, run_id)
+    if blob is None:
         return None
-    blob = gh_api(f"repos/{repo}/actions/artifacts/{match[0]['id']}/zip", binary=True)
     with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+        _PLATFORM_IMAGES[(repo, run_id)] = sidecar(zf, PLATFORM_IMAGE_FILE)
         return json.loads(zf.read("report.json"))
+
+
+def download_platform_image(repo, run_id):
+    """The Platform image the nightly tested, from the `platform-image` file next to `report.json` in its report
+    artifact; "" when the repository's nightly records none. vcluster-pro resolves the mutable `:head` tag to a digest
+    up front, so a rerun handed that digest tests the same Platform build, and a regression in head cannot pass it."""
+    blob = report_artifact_blob(repo, run_id)
+    if blob is None:
+        return ""
+    with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+        return sidecar(zf, PLATFORM_IMAGE_FILE)
+
+
+def platform_image_beside(report_path):
+    """The `platform-image` file next to a report already on disk: the nightly workflow fetches the artifact before the
+    collector runs and hands the report in, so nothing downloads it again. "" when there is none."""
+    path = os.path.join(os.path.dirname(os.path.abspath(report_path)), PLATFORM_IMAGE_FILE)
+    if not os.path.isfile(path):
+        return ""
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.read().strip()
+
+
+def platform_image_of(repo, run_id):
+    """The Platform image read along with the run's report, "" when the report was not downloaded here or carried none."""
+    return _PLATFORM_IMAGES.get((repo, run_id), "")
 
 
 def full_name(spec):
@@ -232,7 +289,15 @@ def spec_labels(spec):
 
 
 def trim_path(path):
-    return (path or "").split(RUNNER_PATH_MARKER)[-1]
+    """The path as the tree has it: what follows the runner's checkout marker, with a mapped prefix replaced."""
+    p = (path or "").split(RUNNER_PATH_MARKER)[-1]
+    for reported, real in path_map():
+        if p.startswith(reported):
+            return real + p[len(reported):]
+    return p
+
+
+SUITE_NOT_RUN = "Suite did not run because prior suites failed"
 
 
 def parse_report(report, entries=False, warned=None):
@@ -241,10 +306,15 @@ def parse_report(report, entries=False, warned=None):
     specs = {}
     counts = {}
     reasons = []
+    not_run = []
     duplicates = set()
     succeeded = True
     for suite in report:
-        reasons += [redact(r) for r in suite.get("SpecialSuiteFailureReasons") or []]
+        suite_reasons = [redact(r) for r in suite.get("SpecialSuiteFailureReasons") or []]
+        if not suite.get("SpecReports") and suite_reasons and all(r.startswith(SUITE_NOT_RUN) for r in suite_reasons):
+            not_run.append(trim_path(suite.get("SuitePath") or "") or suite.get("SuiteDescription") or "unnamed suite")
+        else:
+            reasons += suite_reasons
         succeeded = succeeded and bool(suite.get("SuiteSucceeded"))
         for sp in suite.get("SpecReports") or []:
             specs_of(sp, specs, counts, suite.get("SuiteDescription") or "", duplicates, entries)
@@ -255,6 +325,7 @@ def parse_report(report, entries=False, warned=None):
         "duplicates": sorted(duplicates),
         "suite_succeeded": succeeded,
         "special_failure_reasons": reasons,
+        "suites_not_run": sorted(not_run),
         "counts": counts,
         "specs": specs,
     }
@@ -420,9 +491,10 @@ def release_run(repo, ref, branch, default="main"):
     return release
 
 
-def build(repo, workflow, count, run_id=None, latest_report=None, release=None):
+def build(repo, workflow, count, run_id=None, latest_report=None, release=None, latest_platform_image=""):
     """`release` marks a run a person handed in from a release line: the run is the window's first slot and main's
-    scheduled nightlies before it are the rest, so the history says how the spec does on main."""
+    scheduled nightlies before it are the rest, so the history says how the spec does on main. `latest_platform_image`
+    is the Platform image found beside `latest_report`, which stands in for the download that reads it otherwise."""
     if run_id:
         target = fetch_run(repo, run_id)
         runs = [target, *list_runs(repo, workflow, count - 1, before=target["created_at"])]
@@ -435,11 +507,13 @@ def build(repo, workflow, count, run_id=None, latest_report=None, release=None):
     latest = dict(runs[0])
     latest["jobs"] = run_jobs(repo, latest["run_id"])
     latest["report_found"] = parsed[0] is not None
+    latest["platform_image"] = latest_platform_image or platform_image_of(repo, latest["run_id"])
     if release:
         latest["release"] = release
     if parsed[0]:
         latest["suite_succeeded"] = parsed[0]["suite_succeeded"]
         latest["special_failure_reasons"] = parsed[0]["special_failure_reasons"]
+        latest["suites_not_run"] = parsed[0]["suites_not_run"]
         latest["counts"] = parsed[0]["counts"]
 
     window = [window_entry(r, p is not None) for r, p in zip(runs, parsed)]
@@ -470,12 +544,14 @@ def main():
     ap.add_argument("--release-branch", default="", help="the release branch of a release run; empty for a run on main")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
-    latest_report = None
+    latest_report, latest_platform_image = None, ""
     if args.latest_report:
         with open(args.latest_report) as f:
             latest_report = json.load(f)
+        latest_platform_image = platform_image_beside(args.latest_report)
     release = release_run(args.repo, args.release_ref or args.release_branch, args.release_branch) if args.release_branch else None
-    data = build(args.repo, args.workflow, args.runs, run_id=args.run_id, latest_report=latest_report, release=release)
+    data = build(args.repo, args.workflow, args.runs, run_id=args.run_id, latest_report=latest_report, release=release,
+                 latest_platform_image=latest_platform_image)
     with open(args.out, "w") as f:
         json.dump(data, f, indent=2)
     print(f"wrote {args.out}: {len(data['failures'])} failing specs", file=sys.stderr)

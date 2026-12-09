@@ -24,21 +24,28 @@ Event shapes, all read from GITHUB_EVENT_PATH:
   that did not run, or did not pass, turns `qa-test-run` red. The diff is the compare of the
   PR base with the run's own head, so it describes the commits the run tested. A run whose head
   is no longer the PR head is superseded and ignored; a finished run without a report asks a
-  person. `qa-review` is never touched.
+  person. `qa-review` is never touched. `unselected-labels` names, per report tree, a label the
+  caller's PR run and `/test-e2e` never select. On an automated backport, a new spec with that
+  label that no run attempted is listed and does not turn the check red, but only when the
+  source PR added the same spec under the same containers: a spec written while resolving
+  conflicts gets no pass.
 - pull_request (opened) by a trusted bot: an automated backport (`loft-bot`, `backport/`) was
   reviewed on main; a flake-fixer PR (`vcluster-qa-bot[bot]`, `flake-fixer/`) ran the QA review
   itself. On the head the bot opened the PR with, both check-runs complete as success at once,
-  so the repo's auto-approve workflow can approve it. Any later head, whoever pushed it, gets no
-  free pass: the gate grades it like a PR a person opened. A diff with no QA-owned path passes
+  so the repo's auto-approve workflow can approve it. A later head of a backport keeps the pass
+  while the approval of `vcluster-bot-approver` is on it: GitHub moves that approval to a new
+  head only when the push left the diff unchanged (a rebase). Any other later
+  head, whoever pushed it, gets no free pass: the gate grades it like a PR a person opened. A diff with no QA-owned path passes
   both checks; a diff with one gets the checks that wait for the panel and the e2e run. (A bot
   backport keeps the original author on its commits, so authorship cannot tell a bot push from
-  a person's.)
+  a person's.) An e2e run that finishes later on that head does not grade it: the bot pass stays.
 
 Every decision is a plain dict so the tests never touch the network; `apply` is the only
 function that creates check-runs.
 """
 
 import base64
+from collections import Counter
 from fnmatch import fnmatchcase
 import glob
 import io
@@ -61,15 +68,24 @@ CONCLUSION = {"block": "failure", "pass": "success", "needs_human": "action_requ
               "not_run": "action_required"}
 CLASS_WORDS = {"a": "need a test", "b": "weak test", "c": "no test", "d": "product gap"}
 MEMBER_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
+# Go comments and string, raw string and rune literals, as in backport-fix-imports: a backtick
+# inside a comment, a string or a rune does not open a raw string.
+GO_NOISE = re.compile(r"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|`[^`]*`|'(?:\\.|[^'\\\n])*'""", re.S)
 ADDED_SPEC = re.compile(r'^\+[^+].*\b[FPX]?(?:It|Specify|Entry)\s*\(\s*"((?:[^"\\]|\\.)*)"')
 ADDED_DECLARATION = re.compile(r'^\+[^+].*\b[FPX]?(?:It|Specify|Entry|Describe|Context|When|DescribeTable)\s*\(')
 LITERAL_DECLARATION = re.compile(r'^\+[^+].*\b[FPX]?(?:It|Specify|Entry|Describe|Context|When|DescribeTable)\s*\(\s*"(?:[^"\\]|\\.)*"')
+SPEC_LINE = re.compile(r'\b[FPX]?(?:It|Specify|Entry)\s*\(\s*"((?:[^"\\]|\\.)*)"')
+CONTAINER_LINE = re.compile(r'\b[FPX]?(?:Describe|Context|When|DescribeTable)\s*\(\s*"((?:[^"\\]|\\.)*)"')
+CONTAINER_OPEN = re.compile(r'\b[FPX]?(?:Describe|Context|When|DescribeTable)\s*\(')
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)")
 GO_ESCAPES = {"n": "\n", "t": "\t", "r": "\r"}
 # Ginkgo states, worst last; two reports for one spec keep the worst.
 STATE_RANK = {"passed": 0, "": 1, "pending": 2, "skipped": 3, "timedout": 4, "interrupted": 4,
               "aborted": 4, "panicked": 5, "failed": 5}
 REPORT_ARTIFACT = "ginkgo-report"
+UNSELECTED = "skipped, no PR run selects its label"  # see `unselected-labels`
+# The backport branch names the PR it copies; the bot repeats the name on a retry (pr-9_pr-9).
+SOURCE_PR = re.compile(r"/pr-(\d+)(?:_pr-\1)*$")
 DEFAULT_TREES = f"{REPORT_ARTIFACT}="
 TREES_EXTERNAL_ID = "qa-review-gate:trees:"
 OPENER_EXTERNAL_ID = "qa-review-gate-provisional-opener"
@@ -84,6 +100,7 @@ SHA_PREFIX = re.compile(r"^[0-9a-f]{7,40}$")
 COMPARE_FILE_CAP = 300  # the compare API lists at most this many files and says nothing when it cuts
 PR_FILES_CAP = 3000  # the PR files API stops here too
 DEFAULT_BOTS = "loft-bot:backport/,vcluster-qa-bot[bot]:flake-fixer/"
+BACKPORT_APPROVER = "vcluster-bot-approver"  # the auto-approve workflow's account; it approves backports only
 # Mirrors the dispatcher's auto-review paths (slack-ai-bot config.py AutoReviewConfig.paths):
 # a PR outside them never gets the panel, so the gate passes it as out of QA scope itself.
 DEFAULT_QA_PATHS = "e2e*/**,staging/github.com/loft-sh/vcluster/e2e/**,.github/workflows/e2e*.yaml"
@@ -153,6 +170,28 @@ def bot_checks(pr, login, prefix, check_name, test_check):
              "title": f"QA review: {what}, skipped", "summary": summary},
             {"name": test_check, "head_sha": head, "conclusion": "success", "external_id": BOT_EXTERNAL_ID,
              "title": f"QA test run: {what}, skipped", "summary": summary}]
+
+
+def approved_backport(pr, repo, token, bots, check_name, test_check):
+    """The bot pass for an automated backport whose approval by BACKPORT_APPROVER is on this
+    head, or None. The release branches dismiss a stale approval, so GitHub moves the approval
+    to a new head only when the push left the diff unchanged (a rebase): a conflict fix that
+    changes the diff loses the approval and goes to the panel."""
+    login = bot_pr(pr, bots)
+    if login is None or bots[login] != "backport/":
+        return None
+    try:
+        pages = gh_api([f"repos/{repo}/pulls/{pr.get('number')}/reviews?per_page=100", "--paginate", "--slurp"], token)
+    except GateError:
+        return None
+    reviews = [r for page in pages for r in page
+               if (r.get("user") or {}).get("login") == BACKPORT_APPROVER and r.get("state") != "COMMENTED"]
+    head = (pr.get("head") or {}).get("sha", "")
+    if not reviews or reviews[-1].get("state") != "APPROVED" or reviews[-1].get("commit_id") != head:
+        return None
+    checks = bot_checks(pr, login, bots[login], check_name, test_check)
+    return [{**c, "summary": c["summary"] + f"\n\n@{BACKPORT_APPROVER}'s approval is on this head: the push left the diff unchanged."}
+            for c in checks]
 
 
 def bot_passed(repo, sha, check_name, token):
@@ -371,7 +410,42 @@ def decide_pull_request(event, repo, token, bots, qa_paths, check_name, test_che
     if current != graded:
         # A queued `opened` job must not green a head the PR has since retargeted.
         return {"skip": f"PR now targets {current}, not {graded}; the retarget event grades it"}
+    # Only where the head moves: an `edited` or `reopened` event must not replace a verdict.
+    approved = approved_backport(pr, repo, token, bots, check_name, test_check) if event.get("action") == "synchronize" else None
+    if approved:
+        return {"checks": approved, "request_qa_review": False, "pr_number": pr.get("number")}
+    carried = carry_override(event, repo, token, qa_paths, check_name, test_check)
+    if carried:
+        return carried
     return decide_scope(event, repo, token, qa_paths, check_name, test_check)
+
+
+def carry_override(event, repo, token, qa_paths, check_name, test_check="qa-test-run"):
+    """The override of the head a push built on, repeated on the new head, or None. It carries
+    only when the push adds commits on top (no rewrite) and they change no QA-owned file."""
+    pr = event.get("pull_request") or {}
+    before, head = event.get("before") or "", (pr.get("head") or {}).get("sha", "")
+    if event.get("action") != "synchronize" or not before:
+        return None
+    runs = {name: override_run(repo, before, name, token) for name in (check_name, test_check)}
+    if not all(runs.values()):
+        return None
+    try:
+        compare = gh_api([f"repos/{repo}/compare/{before}...{head}"], token)
+    except GateError:
+        return None
+    listed = compare.get("files") or []
+    # Both names: a rename out of a QA-owned path lists the old path only as previous_filename.
+    files = [n for f in listed for n in (f.get("filename", ""), f.get("previous_filename")) if n]
+    # behind_by: a force push or rebase makes the three-dot compare miss what the push removed.
+    if compare.get("behind_by") != 0 or len(listed) >= COMPARE_FILE_CAP or qa_owned(files, qa_paths):
+        return None
+    carry = f"Carried from `{before[:7]}`: the push to `{head[:7]}` changed no file under a QA-owned path."
+    return {"checks": [{"name": name, "head_sha": head, "conclusion": "success", "external_id": OVERRIDE_EXTERNAL_ID,
+                        "title": (run.get("output") or {}).get("title") or "",
+                        "summary": ((run.get("output") or {}).get("summary") or "").split("\n\nThis ")[0].split("\n\nCarried from")[0]
+                                   + f"\n\n{carry}"} for name, run in runs.items()],
+            "request_qa_review": False, "pr_number": pr.get("number")}
 
 
 def regrade_if_retargeted(event, repo, token, qa_paths, check_name, test_check, qa_team, run_url, panel_login):
@@ -495,12 +569,13 @@ def decide_review(event, panel_login, check_name):
     title = {
         "block": f"QA review: blocked ({class_summary(classes)})",
         "pass": "QA review: passed",
-        "needs_human": "QA review: the author answers the panel; tag QA with /qa-review human if needed",
+        "needs_human": "QA review: reply in the panel's threads, then comment /qa-review human for a person to decide",
         "not_run": "QA review: panel did not run the QA lanes; re-run it or ask for an override",
     }[verdict]
     summary = (f"Verdict `{verdict}` from the review panel.\n\nClasses: {class_summary(classes)}."
                f"\n\nReview: {review.get('html_url', '')}\n\n{OVERRIDE_HINT} "
-               "Ask for a person with `/qa-review human`.")
+               "The panel does not read replies in its threads. To decline a finding, reply in its "
+               "thread and comment `/qa-review human`: a QA engineer decides.")
     return {
         "check": {"name": check_name, "head_sha": head, "conclusion": CONCLUSION[verdict],
                   "title": title, "summary": summary, "external_id": VERDICT_EXTERNAL_ID},
@@ -669,12 +744,12 @@ def parse_time(text):
     return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
 
 
-def report_specs(report, states=None, idle=None, started=None):
+def report_specs(report, states=None, idle=None, started=None, unselected=None):
     """{(file, line): state} for every leaf spec in a Ginkgo JSON report (a list of suites).
     The file is the runner's absolute path; spec_state matches it by suffix. A dry-run suite
     reports `passed` without running, so it is left out. With `idle`, a spec the run never
-    attempted (a label filter skipped it: NumAttempts 0) goes there instead. `started`
-    collects when each attempted spec last started."""
+    attempted (a label filter skipped it: NumAttempts 0) goes there instead, as UNSELECTED when
+    it carries the `unselected` label. `started` collects when each attempted spec last started."""
     states = {} if states is None else states
     for suite in report if isinstance(report, list) else []:  # a failure dump beside the report is no report
         if (suite.get("SuiteConfig") or {}).get("DryRun"):
@@ -684,7 +759,10 @@ def report_specs(report, states=None, idle=None, started=None):
                 loc = spec.get("LeafNodeLocation") or {}
                 key = (loc.get("FileName", ""), loc.get("LineNumber", 0))
                 attempted = idle is None or spec.get("NumAttempts", 1) != 0
-                merge_state(states if attempted else idle, key, spec.get("State", ""))
+                groups = (spec.get("ContainerHierarchyLabels") or []) + [spec.get("LeafNodeLabels")]
+                labels = [label for group in groups for label in group or []]  # a container without labels is null
+                state = spec.get("State", "") if attempted or unselected not in labels else UNSELECTED
+                merge_state(states if attempted else idle, key, state)
                 when = parse_time(spec.get("StartTime"))
                 if attempted and started is not None and when and when > started.get(key, when.min.replace(tzinfo=timezone.utc)):
                     started[key] = when
@@ -733,14 +811,97 @@ def spec_tree(spec, trees):
                key=lambda a: len(trees[a]), default=REPORT_ARTIFACT)
 
 
-def grade(run, added, states):
-    """(conclusion, lines) for the specs of one tree against that tree's report."""
-    graded = [(f"{s['path']}:{s['line']} {s['text']}", spec_state(states, s)) for s in added]
+def parse_unselected(text):
+    """{report artifact: label} from `artifact=label,artifact=label`."""
+    labels = {}
+    for item in filter(None, (s.strip() for s in (text or "").split(","))):
+        artifact, sep, label = item.partition("=")
+        if not sep or not artifact or not label:
+            raise GateError(f"unselected-labels entry must be artifact=label, got {item!r}")
+        labels[artifact] = label
+    return labels
+
+
+def spec_chains(source):
+    """{line: (enclosing container texts, spec text)} for each literal spec in a Go file. The
+    containers come from the indentation gofmt writes: a `Describe`, `Context`, `When` or
+    `DescribeTable` encloses the lines below it that are indented deeper. The containers are
+    None when one of them has no title on its own line (gofmt may put it on the next line, or
+    it is computed): then the spec's place is not known."""
+    chains, stack, quoted = {}, [], set()
+    # A raw string (a YAML manifest in backticks) has its own indentation: skip its later lines.
+    for token in GO_NOISE.finditer(source):
+        if token.group().startswith("`"):
+            first = source.count("\n", 0, token.start()) + 1
+            quoted.update(range(first + 1, first + token.group().count("\n") + 1))
+    for number, raw in enumerate(source.splitlines(), 1):
+        if number in quoted or not raw.strip():
+            continue
+        indent = len(raw) - len(raw.lstrip("\t"))
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        container, spec = CONTAINER_LINE.search(raw), SPEC_LINE.search(raw)
+        if spec:
+            texts = tuple(text for _, text in stack)
+            chains[number] = (None if None in texts else texts, unescape_go(spec.group(1)))
+        elif container or CONTAINER_OPEN.search(raw):
+            stack.append((indent, unescape_go(container.group(1)) if container else None))
+    return chains
+
+
+def chained(specs, repo, sha, token):
+    """{(path, line): (path, containers, text)} for `specs`, read from their files at `sha`."""
+    files, keys = {}, {}
+    for spec in specs:
+        path = spec["path"]
+        if path not in files:
+            blob = gh_api([f"repos/{repo}/contents/{path}?ref={sha}"], token)
+            if blob.get("encoding") != "base64":
+                raise GateError(f"{path} at {sha[:7]} is too large to read")
+            files[path] = spec_chains(base64.b64decode(blob.get("content") or "").decode("utf-8"))
+        containers, text = files[path].get(spec["line"], (None, None))
+        if text != spec["text"] or containers is None:
+            raise GateError(f"cannot tell where {path}:{spec['line']} sits at {sha[:7]}")
+        keys[(path, spec["line"])] = (path, containers, text)
+    return keys
+
+
+def copied_specs(pr, repo, token, bots, added, head):
+    """The (path, line) of the specs an automated backport copied from its source PR: the same
+    file, text and enclosing containers, and no more often than the source PR added them (a
+    copy and a new spec that look the same both stay required). Empty for any other PR, and
+    when the match cannot be established: the source PR or a file cannot be read or parsed."""
+    source = SOURCE_PR.search((pr.get("head") or {}).get("ref") or "")
+    if (bots or {}).get(bot_pr(pr, bots or {})) != "backport/" or not source:
+        return set()
+    try:
+        number = source.group(1)
+        source_head = gh_api([f"repos/{repo}/pulls/{number}"], token)["head"]["sha"]
+        pages = gh_api([f"repos/{repo}/pulls/{number}/files?per_page=100", "--paginate", "--slurp"], token)
+        diff = "\n".join(f"+++ b/{f.get('filename', '')}\n{f.get('patch') or ''}" for page in pages for f in page)
+        paths = {s["path"] for s in added}
+        theirs = Counter(chained([s for s in added_specs(diff) if s["path"] in paths], repo, source_head, token).values())
+        ours = chained(added, repo, head, token)
+    except (GateError, KeyError, ValueError):
+        return set()
+    here = Counter(ours.values())
+    return {where for where, key in ours.items() if here[key] <= theirs[key]}
+
+
+def grade(run, added, states, copied=()):
+    """(conclusion, lines, bad, unselected) for the specs of one tree against that tree's report.
+    A spec in `copied` (see copied_specs) that no run attempted because of its label does not count."""
+    def excused(s):
+        return spec_state(states, s) == UNSELECTED and (s["path"], s["line"]) in copied
+    unselected = [f"- not run, no PR run selects its label: {s['path']}:{s['line']} {s['text']}"
+                  for s in added if excused(s)]
+    graded = [(f"{s['path']}:{s['line']} {s['text']}", spec_state(states, s)) for s in added if not excused(s)]
     missing = [f"- did not run: {label}" for label, state in graded if state is None]
     not_passed = [f"- {label} ({state})" for label, state in graded if state not in (None, "passed")]
     if missing or not_passed:
-        return "failure", missing + not_passed, len(missing) + len(not_passed)
-    return "success", [f"- {len(added)} spec(s) ran and passed in {run.get('html_url', '')}"], 0
+        return "failure", missing + not_passed + unselected, len(missing) + len(not_passed), len(unselected)
+    passed = [f"- {len(graded)} spec(s) ran and passed in {run.get('html_url', '')}"] if graded else []
+    return "success", passed + unselected, 0, len(unselected)
 
 
 def trees_id(results):
@@ -759,7 +920,7 @@ def tree_results(repo, head, test_check, token, base=""):
 
 
 def decide_ci(run, pr_number, added, states, test_check="qa-test-run", trees=None,
-              reported=None, known=None):
+              reported=None, known=None, copied=()):
     """Compare the PR's new specs with what the e2e run reported. With several trees, this run
     grades the trees it reported on; `known` carries the other trees' results from earlier runs,
     and the check completes only when every tree with new specs has a result."""
@@ -769,17 +930,23 @@ def decide_ci(run, pr_number, added, states, test_check="qa-test-run", trees=Non
         return {"skip": "the PR adds no e2e spec"}
     trees = trees or {REPORT_ARTIFACT: ""}
     reported = set(reported) if reported is not None else set(trees)
-    results, lines, bad = dict(known or {}), [], 0
+    results, lines, bad, unselected = dict(known or {}), [], 0, 0
     by_tree = {}
     for s in added:
         by_tree.setdefault(spec_tree(s, trees), []).append(s)
     for artifact, specs in by_tree.items():
         if artifact in reported:
-            results[artifact], tree_lines, tree_bad = grade(run, specs, states)
+            results[artifact], tree_lines, tree_bad, tree_unselected = grade(run, specs, states, copied)
             bad += tree_bad
+            unselected += tree_unselected
+            if tree_unselected and results[artifact] == "success":  # a later run of another tree reads the count back from the saved result
+                results[artifact] += f":{tree_unselected}"
             lines += ([f"{artifact}:"] if len(trees) > 1 else []) + tree_lines
         elif artifact in results:
-            lines.append(f"- {artifact}: {results[artifact]} in an earlier run")
+            conclusion, _, earlier = results[artifact].partition(":")
+            unselected += int(earlier or 0)
+            lines.append(f"- {artifact}: {conclusion} in an earlier run"
+                         + (f", {earlier} spec(s) not run there (no PR run selects their label)" if earlier else ""))
     waiting = [a for a in by_tree if a not in results]
     head = run.get("head_sha", "")
     if waiting:
@@ -799,6 +966,9 @@ def decide_ci(run, pr_number, added, states, test_check="qa-test-run", trees=Non
     else:
         conclusion = "success"
         title = f"QA test run: all {len(added)} new spec(s) ran and passed"
+        if unselected:
+            title = (f"QA test run: {len(added) - unselected} new spec(s) ran and passed, "
+                     f"{unselected} not run (no PR run selects their label)")
     summary = "New specs this PR adds, checked against the Ginkgo report(s):\n\n" + "\n".join(lines)
     return {
         "check": {"name": test_check, "head_sha": head, "conclusion": conclusion,
@@ -891,8 +1061,9 @@ def e2e_runs(run, repo, head, pr_number, base_ref, workflows, token, base_bound=
         return (named.group(2), int(named.group(1))) == (head, pr_number) if named else r.get("head_sha") == head
     # A fork PR's /test-e2e run has the base commit as head_sha: found on the base branch by its title.
     # ponytail: the newest 100 dispatch runs of the base branch; page when a head waits behind more
+    # No `status` filter: with one, GitHub leaves finished workflow_dispatch runs out of the list.
     listed = [r for query in (f"head_sha={head}", f"branch={base_ref}&event=workflow_dispatch")
-              for r in gh_api([f"repos/{repo}/actions/runs?{query}&status=completed&per_page=100"],
+              for r in gh_api([f"repos/{repo}/actions/runs?{query}&per_page=100"],
                               token).get("workflow_runs") or []]
     runs = {r["id"]: r for r in listed
             if r.get("workflow_id") in ids and r.get("conclusion") in ("success", "failure")
@@ -967,7 +1138,8 @@ def ask_person(test_check, head, pr_number, title, detail):
             "request_qa_review": False, "pr_number": pr_number}
 
 
-def collect_ci(event, repo, token, test_check="qa-test-run", trees=None, workflows=None, base_bound=()):
+def collect_ci(event, repo, token, test_check="qa-test-run", trees=None, workflows=None, base_bound=(),
+               bots=None, unselected=None):
     """Fetch the diff and the Ginkgo report(s) for a finished e2e run, then decide."""
     trees = trees or {REPORT_ARTIFACT: ""}
     if "check_run" in event:
@@ -989,6 +1161,9 @@ def collect_ci(event, repo, token, test_check="qa-test-run", trees=None, workflo
     current, base_ref = pr["head"]["sha"], pr["base"]["ref"]
     if current != head:
         return {"skip": f"e2e run is for {head[:7]}, PR head is {current[:7]}; superseded"}
+    if bot_passed(repo, head, test_check, token):
+        # The bot pass says this head needs no test run: an e2e result must not undo it.
+        return {"skip": f"{test_check} on {head[:7]} has the trusted-bot pass; the e2e run does not grade it"}
     tested = run_base(run, base_bound)
     if tested == "":
         return {"skip": "the e2e run names no base (its run-name lacks `onto <base-ref>`), so the gate "
@@ -1035,9 +1210,11 @@ def collect_ci(event, repo, token, test_check="qa-test-run", trees=None, workflo
             layers.append(({}, {}, {}, parse_time(artifact.get("created_at"))))
             for path in sorted(glob.glob(os.path.join(tmp, str(n), "**", "*.json"), recursive=True)):
                 with open(path, encoding="utf-8") as fh:
-                    report_specs(json.load(fh), *layers[-1][:3])
+                    report_specs(json.load(fh), *layers[-1][:3],
+                                 (unselected or {}).get(artifact_tree(artifact["name"], trees)))
     states = latest_states(layers, added)
-    return graded_against(decide_ci(run, pr_number, added, states, test_check, trees, reported, known))
+    copied = copied_specs(pr, repo, token, bots, added, head) if UNSELECTED in states.values() else set()
+    return graded_against(decide_ci(run, pr_number, added, states, test_check, trees, reported, known, copied))
 
 
 def team_member(login, teams, org_token):
@@ -1258,18 +1435,27 @@ def reconcile_override(repo, head, name, token, run_url):
     return True
 
 
-def mirror_status(repo, head, name, token, run_url):
+def mirror_status(repo, head, name, token, run_url, wrote=0, sleep=time.sleep):
     """Repeat the newest `name` check-run on `head` as a commit status with the same name.
     GitHub puts a check-run from the API into the oldest Actions check suite of the commit.
     When the workflow of that suite runs again on the commit (an edited PR, a cancelled run),
     GitHub hides the suite and the required check waits for a result for ever. A commit
-    status belongs to no suite, so the required check can always see it."""
-    runs = from_actions(gh_api([f"repos/{repo}/commits/{head}/check-runs?check_name={name}&filter=all&per_page=100"], token).get("check_runs"))
-    newest = max((run for run in runs if run.get("status") == "completed"), key=lambda run: run.get("id", 0), default=None)
+    status belongs to no suite, so the required check can always see it.
+    `wrote` is the id of the check-run this job just created: the list can lag behind that
+    write for some seconds, and the status must not repeat the older run it then shows."""
+    for attempt in range(6):
+        runs = from_actions(gh_api([f"repos/{repo}/commits/{head}/check-runs?check_name={name}&filter=all&per_page=100"], token).get("check_runs"))
+        newest = max((run for run in runs if run.get("status") == "completed"), key=lambda run: run.get("id", 0), default=None)
+        if not wrote or (newest and newest.get("id", 0) >= wrote):
+            break
+        if attempt == 5:
+            raise GateError(f"the {name} check-run {wrote} is not in the list on {head[:7]}; re-run this job to write the status")
+        sleep(2)
     if not newest:
         return
     gh_api([f"repos/{repo}/statuses/{head}", "-X", "POST"], token, {
-        "state": "success" if newest.get("conclusion") == "success" else "failure",
+        # action_required waits for a person (a reply, /qa-review human, /test-e2e): yellow, not red.
+        "state": {"success": "success", "action_required": "pending"}.get(newest.get("conclusion"), "failure"),
         "context": name, "description": ((newest.get("output") or {}).get("title") or "")[:140],
         "target_url": newest.get("html_url") or run_url,
     })
@@ -1290,6 +1476,7 @@ def apply(decision, repo, token, qa_team, run_url, panel_login="loft-bot"):
     """Create the check-run(s), hand the PR to its author or request the QA team when asked.
     Returns the head the checks landed on, or None when the comment binds to no verdict."""
     checks = decision.get("checks") or [decision["check"]]
+    wrote = {}
     # Here, so each path that writes a check gets it: the sweep and the retarget regrade too.
     add_last_command(decision, repo, token, os.environ.get("INPUT_TEST_CHECK_NAME", "qa-test-run"))
     head = checks[0]["head_sha"]
@@ -1327,6 +1514,9 @@ def apply(decision, repo, token, qa_team, run_url, panel_login="loft-bot"):
         # An out-of-scope pass comes back by itself on the next commit; every other result does not.
         note = "" if "out of scope" in check["title"] else (
             f"\n\nThis result is for commit `{head[:7]}` only. A new commit resets this check.")
+        if check.get("external_id") == OVERRIDE_EXTERNAL_ID:
+            note = (f"\n\nThis override is for commit `{head[:7]}`. It stays after a push that adds commits "
+                    "and changes no file under a QA-owned path; any other push resets this check.")
         if (note and check["conclusion"] == "success" and check["title"].startswith("QA review:")
                 and check.get("external_id") != BOT_EXTERNAL_ID):
             note = "\n\nThis check does not replace an approval. The PR still needs an approving review from a teammate." + note
@@ -1336,6 +1526,7 @@ def apply(decision, repo, token, qa_team, run_url, panel_login="loft-bot"):
             "output": {"title": check["title"], "summary": check["summary"] + note},
             **({"external_id": external_id} if external_id else {}),
         })
+        wrote[check["name"]] = created.get("id", 0)
         if check["name"] == decision.get("opener_name"):
             # A result may have been published after our lookup but before this
             # opener. Copy it onto the newer opener without creating another run:
@@ -1352,7 +1543,7 @@ def apply(decision, repo, token, qa_team, run_url, panel_login="loft-bot"):
     # Last, so the status repeats what the reconciliations above left on top.
     for name in dict.fromkeys([check["name"] for check in checks] + [decision.get("reconcile")]):
         if name:
-            mirror_status(repo, head, name, token, run_url)
+            mirror_status(repo, head, name, token, run_url, wrote.get(name, 0))
     pr_number = decision["pr_number"]
     if decision.get("assign_author"):
         author = gh_api([f"repos/{repo}/pulls/{pr_number}"], token).get("user", {}).get("login")
@@ -1393,7 +1584,9 @@ def main():
         decision = collect_ci(event, repo, token, test_check,
                               parse_trees(os.environ.get("INPUT_REPORT_TREES", DEFAULT_TREES)),
                               parse_workflows(os.environ.get("INPUT_E2E_WORKFLOWS", "")),
-                              parse_workflows(os.environ.get("INPUT_BASE_BOUND_WORKFLOWS", "")))
+                              parse_workflows(os.environ.get("INPUT_BASE_BOUND_WORKFLOWS", "")),
+                              parse_bots(os.environ.get("INPUT_BOT_PRS", DEFAULT_BOTS)),
+                              parse_unselected(os.environ.get("INPUT_UNSELECTED_LABELS", "")))
     elif mode == "bot":
         decision = decide_pull_request(event, repo, token,
                                        parse_bots(os.environ.get("INPUT_BOT_PRS", DEFAULT_BOTS)),

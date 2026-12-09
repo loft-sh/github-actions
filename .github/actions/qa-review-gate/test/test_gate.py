@@ -899,17 +899,69 @@ def test_main_sweep_mode_with_a_pr_number_grades_that_pr(tmp_path, monkeypatch, 
     assert "#12" in capsys.readouterr().out
 
 
-def declined_backport(monkeypatch, files, sender="roehrijn"):
+def declined_backport(monkeypatch, files, sender="roehrijn", reviews=(), pr=None):
     """The decision for a later head of a bot backport that does not take the bot pass."""
-    pr = {**backport_pr(), "base": {"sha": BASE, "ref": "release-5.0"}}
+    pr = {**(pr or backport_pr()), "base": {"sha": BASE, "ref": "release-5.0"}}
     def api(args, token, payload=None):
         if args[0] == "repos/o/r/pulls/9444":
             return pr
+        if args[0].startswith("repos/o/r/pulls/9444/reviews"):
+            return [list(reviews)]
         return files_api(files)(args, token, payload)
     monkeypatch.setattr(gate, "gh_api", api)
     monkeypatch.setattr(gate, "pr_diff", lambda *a: "")
     return gate.decide_pull_request(backport_event(pr, sender=sender, action="synchronize"), "o/r", "tok", BOTS,
                                     QA_PATHS, "qa-review", passed_before=lambda sha: False)
+
+
+def review_by(login, state, commit=HEAD):
+    return {"user": {"login": login}, "state": state, "commit_id": commit}
+
+
+def test_a_persons_push_on_a_backport_the_approver_bot_approved_keeps_the_bot_pass(monkeypatch):
+    # loft-enterprise#9935: a rebase moved the head two days after the approval.
+    decision = declined_backport(monkeypatch, ["e2e/suite_test.go"], "roehrijn", [
+        review_by("vcluster-bot-approver", "APPROVED"), review_by("vcluster-bot-approver", "COMMENTED")])
+    assert [(c["name"], c["conclusion"], c["head_sha"], c["external_id"]) for c in decision["checks"]] == [
+        ("qa-review", "success", HEAD, gate.BOT_EXTERNAL_ID), ("qa-test-run", "success", HEAD, gate.BOT_EXTERNAL_ID)]
+    assert decision["checks"][0]["title"] == "QA review: automated backport, skipped"
+    assert "@vcluster-bot-approver's approval is on this head" in decision["checks"][0]["summary"]
+
+
+@pytest.mark.parametrize("reviews", [
+    [],
+    [review_by("roehrijn", "APPROVED")],
+    [review_by("vcluster-bot-approver", "APPROVED"), review_by("vcluster-bot-approver", "DISMISSED")],
+    [review_by("vcluster-bot-approver", "APPROVED", commit=OTHER)],  # read before GitHub dismissed it
+])
+def test_a_backport_without_the_approver_bots_standing_approval_waits_for_the_panel(monkeypatch, reviews):
+    decision = declined_backport(monkeypatch, ["e2e/suite_test.go"], "roehrijn", reviews)
+    assert next(c for c in decision["checks"] if c["name"] == "qa-review")["conclusion"] == "action_required"
+
+
+@pytest.mark.parametrize("action", ["edited", "reopened"])
+def test_an_edit_of_an_approved_backport_does_not_write_the_bot_pass(monkeypatch, action):
+    # The head did not move: a panel verdict or a request for a person on it must stay.
+    pr = {**backport_pr(), "base": {"sha": BASE, "ref": "release-5.0"}}
+    asked = []
+    monkeypatch.setattr(gate, "gh_api", lambda args, token, payload=None: asked.append(args[0]) or pr)
+    monkeypatch.setattr(gate, "decide_scope", lambda *a, **k: {"skip": "scope"})
+    assert gate.decide_pull_request(backport_event(pr, sender="roehrijn", action=action), "o/r", "tok", BOTS,
+                                    QA_PATHS, "qa-review") == {"skip": "scope"}
+    assert not any("/reviews" in a for a in asked)
+
+
+def test_a_failed_read_of_the_reviews_leaves_the_head_to_the_scope_check(monkeypatch):
+    def api(args, token, payload=None):
+        raise gate.GateError("boom")
+    monkeypatch.setattr(gate, "gh_api", api)
+    assert gate.approved_backport(backport_pr(), "o/r", "tok", BOTS, "qa-review", "qa-test-run") is None
+
+
+def test_the_approver_bots_approval_passes_only_a_backport(monkeypatch):
+    pr = backport_pr(login="vcluster-qa-bot[bot]", ref="flake-fixer/x")
+    decision = declined_backport(monkeypatch, ["e2e/suite_test.go"], "roehrijn", [review_by("vcluster-bot-approver", "APPROVED")], pr)
+    assert next(c for c in decision["checks"] if c["name"] == "qa-review")["conclusion"] == "action_required"
 
 
 @pytest.mark.parametrize("sender", ["roehrijn", "loft-bot"])
@@ -1430,6 +1482,18 @@ def test_a_pr_run_is_credited_only_for_the_base_it_merged_with(monkeypatch):
     assert "names no base" in bound["skip"]
 
 
+def test_ci_run_does_not_grade_a_head_with_the_bot_pass(monkeypatch):
+    """vcluster-pro#2872: the bot pass was on the head, then the PR e2e run skipped a new spec
+    and turned qa-test-run red."""
+    spec_file = [{"filename": "e2e/a.go", "patch": '@@ -1,0 +1,1 @@\n+\tIt("s1", func() {'}]
+    bot = {"id": 1, "app": {"slug": "github-actions"}, "external_id": gate.BOT_EXTERNAL_ID, "conclusion": "success"}
+    monkeypatch.setattr(gate, "gh_api", ci_api(files=spec_file, check_runs=[bot]))
+    assert "has the trusted-bot pass" in gate.collect_ci({"workflow_run": ci_run()}, "o/r", "tok")["skip"]
+    forged = {**bot, "app": {"slug": "another-app"}}  # only a pass GitHub Actions published counts
+    monkeypatch.setattr(gate, "gh_api", ci_api(files=spec_file, check_runs=[forged]))
+    assert "skip" not in gate.collect_ci({"workflow_run": ci_run()}, "o/r", "tok")
+
+
 def test_ci_run_for_an_older_head_is_superseded(monkeypatch):
     monkeypatch.setattr(gate, "gh_api", ci_api(head=OTHER))
     decision = gate.collect_ci({"workflow_run": ci_run()}, "o/r", "tok")
@@ -1473,7 +1537,8 @@ def test_ci_unreadable_report_asks_a_person(monkeypatch):
 FLOWS = "E2E flows"
 
 
-def history(monkeypatch, runs, artifacts, reports, lines=2, by_branch=(), workflows=frozenset({"E2E", FLOWS}), base_bound=()):
+def history(monkeypatch, runs, artifacts, reports, lines=2, by_branch=(), workflows=frozenset({"E2E", FLOWS}), base_bound=(),
+            pr=None, unselected=None, source=None, files=None):
     """collect_ci over `runs` beside the finishing run 7; artifacts {run id: [artifact]},
     reports {artifact id: [(line, state, attempts)] or a whole report}."""
     patch = "@@ -1,0 +1,%d @@" % lines + "".join(f'\n+\tIt("s{n}", func() {{' for n in range(1, lines + 1))
@@ -1485,10 +1550,23 @@ def history(monkeypatch, runs, artifacts, reports, lines=2, by_branch=(), workfl
             return [{"workflows": [{"id": 70, "name": "E2E"}, {"id": 60, "name": "E2E label check"}]},
                     {"workflows": [{"id": 50, "name": FLOWS}]}]
         if "/actions/runs?" in args[0]:
+            assert "status=" not in args[0]  # GitHub drops finished /test-e2e runs from a status-filtered list
             return {"workflow_runs": list(by_branch if "branch=" in args[0] else runs)}
         if args[0].endswith("/artifacts"):
             return {"artifacts": artifacts.get(int(args[0].split("/")[-2]), [])}
-        return base(args, token, payload)
+        if "/pulls/4" in args[0] or "/contents/" in args[0]:  # the source PR of a backport, and both file versions
+            if source is None:
+                raise gate.GateError("gh api failed: 404")
+            if args[0] == "repos/o/r/pulls/4":
+                return {"head": {"sha": OTHER}}
+            if "/files?" in args[0]:
+                return [[{"filename": "e2e/a.go", "patch": source}]]
+            mine = args[0] == f"repos/o/r/contents/e2e/a.go?ref={HEAD}"
+            assert mine or args[0] == f"repos/o/r/contents/e2e/a.go?ref={OTHER}"
+            text = (files or {}).get("head" if mine else "source") or "\n".join(
+                line[1:] for line in (patch if mine else source).splitlines() if line.startswith("+"))
+            return {"encoding": "base64", "content": base64.b64encode(text.encode()).decode()}
+        return {**base(args, token, payload), **(pr or {})}
 
     def download(repo, artifact, dest, token):
         os.makedirs(dest)
@@ -1502,7 +1580,8 @@ def history(monkeypatch, runs, artifacts, reports, lines=2, by_branch=(), workfl
     monkeypatch.setattr(gate, "gh_api", api)
     monkeypatch.setattr(gate, "download_report", download)
     run = {**ci_run(), "name": "E2E", "workflow_id": 70, "event": "workflow_dispatch", "display_title": "E2E"}
-    return gate.collect_ci({"workflow_run": run}, "o/r", "tok", workflows=workflows, base_bound=base_bound)["check"]
+    return gate.collect_ci({"workflow_run": run}, "o/r", "tok", workflows=workflows, base_bound=base_bound,
+                           bots=gate.parse_bots(gate.DEFAULT_BOTS), unselected=unselected)["check"]
 
 
 def older(**fields):
@@ -1523,6 +1602,15 @@ def test_ci_two_label_filters_each_pass_their_spec(monkeypatch):
     assert check["conclusion"] == "success", check["summary"]
 
 
+def test_ci_a_run_that_has_not_finished_is_not_read(monkeypatch):
+    """The run list has no status filter, so a run in progress is in it: it has no conclusion yet.
+    Its artifact is the newer one, so it would win if the gate read it."""
+    check = history(monkeypatch, [older(conclusion=None)],
+                    {5: [art(1, at="2026-01-02T00:00:00Z")], 7: [art(2)]},
+                    {1: [(1, "failed", 1), (2, "failed", 1)], 2: [(1, "passed", 1), (2, "passed", 1)]})
+    assert check["conclusion"] == "success", check["summary"]
+
+
 def test_ci_an_older_producer_artifact_name_is_not_read(monkeypatch):
     """`ginkgo-report-<flow>` comes from a workflow that says nothing about what it tested
     (a PR branch with the older flows workflow, on a released image): only `.` names count."""
@@ -1535,6 +1623,114 @@ def test_ci_an_older_producer_artifact_name_is_not_read(monkeypatch):
 def test_ci_a_spec_no_run_attempted_fails_as_skipped(monkeypatch):
     check = history(monkeypatch, [], {7: [art(2)]}, {2: [(1, "passed", 1), (2, "skipped", 0)]})
     assert check["conclusion"] == "failure" and "e2e/a.go:2 s2 (skipped)" in check["summary"]
+
+
+def non_default_report(state="skipped", attempts=0):
+    """Spec 1 passed; spec 2 is in a `non-default` container."""
+    def spec(line, state, attempts, labels):
+        return {"LeafNodeType": "It", "State": state, "NumAttempts": attempts, "ContainerHierarchyLabels": labels,
+                "LeafNodeLabels": [], "LeafNodeLocation": {"FileName": "/w/e2e/a.go", "LineNumber": line}}
+    return [{"SpecReports": [spec(1, "passed", 1, [["pr"]]), spec(2, state, attempts, [None, ["feature: x"], ["non-default"]])]}]
+
+
+BACKPORT = {"user": {"login": "loft-bot"}, "head": {"sha": HEAD, "ref": "backport/release-1.0/pr-4"}}
+EXCLUDED = {"ginkgo-report": "non-default"}  # the caller says no PR run of this tree selects the label
+COPIED = '@@ -1,0 +1,2 @@\n+\tIt("s1", func() {\n+\tIt("s2", func() {'  # the source PR added both specs
+
+
+def test_ci_a_backport_passes_a_copied_spec_whose_label_no_pr_run_selects(monkeypatch):
+    check = history(monkeypatch, [], {7: [art(2)]}, {2: non_default_report()}, pr=BACKPORT, unselected=EXCLUDED,
+                    source=COPIED)
+    assert check["conclusion"] == "success", check["summary"]
+    assert check["title"] == "QA test run: 1 new spec(s) ran and passed, 1 not run (no PR run selects their label)"
+    assert "- not run, no PR run selects its label: e2e/a.go:2 s2" in check["summary"]
+
+
+def test_ci_a_backport_branch_that_repeats_its_source_pr_still_names_it(monkeypatch):
+    """loft-enterprise#9720: the bot's branch was backport/release-5.0/pr-9330_pr-9330_pr-9330."""
+    repeated = {**BACKPORT, "head": {"sha": HEAD, "ref": "backport/release-1.0/pr-4_pr-4_pr-4"}}
+    check = history(monkeypatch, [], {7: [art(2)]}, {2: non_default_report()}, pr=repeated, unselected=EXCLUDED,
+                    source=COPIED)
+    assert check["conclusion"] == "success", check["summary"]
+
+
+def go_file(*contexts):
+    """A Go test file: one Context per (name, [spec texts])."""
+    return "\n".join(f'\tContext("{name}", func() {{\n' + "".join(f'\t\tIt("{text}", func() {{}})\n' for text in texts) + "\t})"
+                     for name, texts in contexts)
+
+
+def test_copied_specs_needs_the_same_enclosing_containers_and_no_extra_copy(monkeypatch):
+    """A conflict fix can drop the copied It("works") and add another It("works") under a new
+    Context: file and text match, the spec does not."""
+    def copied(head, source, patch=None):
+        def api(args, token, payload=None):
+            if args[0] == "repos/o/r/pulls/4":
+                return {"head": {"sha": OTHER}}
+            if "/files?" in args[0]:
+                lines = source.splitlines()
+                return [[{"filename": "e2e/a.go", "patch": patch or f"@@ -0,0 +1,{len(lines)} @@\n" + "\n".join("+" + l for l in lines)}]]
+            text = head if args[0].endswith(HEAD) else source
+            return {"encoding": "base64", "content": base64.b64encode(text.encode()).decode()}
+        monkeypatch.setattr(gate, "gh_api", api)
+        added = [{"path": "e2e/a.go", "line": n, "text": t} for n, (_, t) in gate.spec_chains(head).items()]
+        return gate.copied_specs(BACKPORT, "o/r", "tok", gate.parse_bots(gate.DEFAULT_BOTS), added, HEAD)
+    ecr = go_file(("ECR", ["works"]))
+    assert copied(ecr, ecr) == {("e2e/a.go", 2)}
+    assert copied(go_file(("registry mirror", ["works"])), ecr) == set()  # same text, another Context
+    assert copied(go_file(("ECR", ["works", "works"])), ecr) == set()  # a copy and a new spec look the same
+    both = go_file(("ECR", ["works"]), ("registry mirror", ["works"]))
+    assert copied(both, ecr) == {("e2e/a.go", 2)}  # only the one under the source PR's Context
+    assert copied(both, both) == {("e2e/a.go", 2), ("e2e/a.go", 5)}
+    # gofmt leaves a Context title on the next line: the container is not known, so nothing is excused.
+    def split(name):
+        return f'var _ = Describe("registry", func() {{\n\tContext(\n\t\t"{name}",\n\t\tfunc() {{\n\t\t\tIt("works", func() {{}})\n\t\t}},\n\t)\n}})'
+    assert gate.spec_chains(split("ECR")) == {5: (None, "works")}
+    only_it = '@@ -4,0 +5,1 @@\n+\t\t\tIt("works", func() {})'  # a source patch that reaches `chained`
+    assert copied(split("registry mirror"), split("ECR"), only_it) == set()
+    assert copied(split("ECR"), split("ECR"), only_it) == set()
+    # A raw string whose lines start at column 0 does not end the containers around it.
+    def manifest(name):
+        return f'var _ = Describe("registry", func() {{\n\tContext("{name}", func() {{\n\t\tpod := `\nkind: Pod\n`\n\t\tIt("works", func() {{}})\n\t}})\n}})'
+    assert gate.spec_chains(manifest("ECR")) == {6: (("registry", "ECR"), "works")}
+    only_it = '@@ -5,0 +6,1 @@\n+\t\tIt("works", func() {})'
+    assert copied(manifest("registry mirror"), manifest("ECR"), only_it) == set()
+    assert copied(manifest("ECR"), manifest("ECR"), only_it) == {("e2e/a.go", 6)}
+    # A backtick in a comment, a string or a rune opens no raw string: the copy below it stays a copy.
+    def lone(line):
+        return f'var _ = Describe("registry", func() {{\n\tContext("ECR", func() {{\n\t\t{line}\n\t\tx := 1\n\t\t_ = x\n\t\tIt("works", func() {{}})\n\t}})\n}})'
+    for line in ("// a ` in a comment", 'tick := "`"', "tick := '`'", "/* a ` here */"):
+        assert gate.spec_chains(lone(line)) == {6: (("registry", "ECR"), "works")}
+        assert copied(lone(line), lone(line), only_it) == {("e2e/a.go", 6)}
+
+
+def test_spec_chains_reads_the_enclosing_containers_from_the_indentation():
+    source = 'var _ = Describe("top",\n\tlabels.X,\n\tfunc() {\n\t\tContext("a", func() {\n\t\t\tIt("one", func() {\n\t\t\t})\n\t\t})\n\t\tIt("two", func() {})\n\t})'
+    assert gate.spec_chains(source) == {5: (("top", "a"), "one"), 8: (("top",), "two")}
+
+
+def test_ci_a_spec_with_an_unselected_label_fails_when_it_is_not_a_copy_the_caller_excluded(monkeypatch):
+    def check(report=None, **fields):
+        return history(monkeypatch, [], {7: [art(2)]}, {2: report or non_default_report()},
+                       **{"pr": BACKPORT, "unselected": EXCLUDED, "source": COPIED, **fields})
+    unselected = "e2e/a.go:2 s2 (skipped, no PR run selects its label)"
+    # The caller did not exclude the label for this tree: the next /test-e2e can select the spec.
+    assert "e2e/a.go:2 s2 (skipped)" in check(unselected=None)["summary"]
+    assert "e2e/a.go:2 s2 (skipped)" in check(unselected={"oss-ginkgo-report": "non-default"})["summary"]
+    # A person opened it, or the branch names no source PR.
+    assert unselected in check(pr={"user": {"login": "someone"}, "head": BACKPORT["head"]})["summary"]
+    assert unselected in check(pr={**BACKPORT, "head": {"sha": HEAD, "ref": "backport/fix"}})["summary"]
+    assert unselected in check(pr={**BACKPORT, "head": {"sha": HEAD, "ref": "backport/release-1.0/pr-4_pr-8"}})["summary"]
+    # The source PR did not add this spec (written while resolving conflicts), cannot be read,
+    # or has a diff the gate cannot parse (a computed Entry): the PR is graded with no pass.
+    assert unselected in check(source='@@ -1,0 +1,1 @@\n+\tIt("s1", func() {')["summary"]
+    assert unselected in check(source=None)["summary"]
+    assert unselected in check(source=COPIED + "\n+\tEntry(name, 1),")["summary"]
+    # The spec ran and failed, or a filter skipped it and it has no such label.
+    assert "e2e/a.go:2 s2 (failed)" in check(non_default_report("failed", 1))["summary"]
+    assert "e2e/a.go:2 s2 (skipped)" in check([(1, "passed", 1), (2, "skipped", 0)])["summary"]
+    assert all(c["conclusion"] == "failure" for c in (check(unselected=None), check(source=None),
+                                                      check(non_default_report("failed", 1))))
 
 
 def test_ci_a_rerun_of_one_run_id_is_ordered_by_upload_time(monkeypatch):
@@ -1656,6 +1852,30 @@ def test_ci_second_tree_completes_the_gate_from_the_recorded_result():
     assert decision["check"]["conclusion"] == "success"
     assert "all 2 new spec(s) ran and passed" in decision["check"]["title"]
     assert decision["check"]["external_id"] == "qa-review-gate:trees:ginkgo-report=success;oss-ginkgo-report=success"
+
+
+def test_ci_a_spec_excused_in_one_tree_stays_counted_when_the_other_tree_reports(monkeypatch):
+    """The first run saves the count with the tree's result; the run that completes the check
+    reads it back, so its title does not say every spec ran."""
+    pro = spec(10, "pro")
+    skipped = {**leaf(10, "skipped"), "NumAttempts": 0, "ContainerHierarchyLabels": [["non-default"]]}
+    idle = {}
+    gate.report_specs([{"SpecReports": [skipped]}], {}, idle, {}, "non-default")
+    states = gate.latest_states([({}, idle, {}, None)], [pro])
+    first = gate.decide_ci(run(), 1, two_tree_specs(), states, trees=PRO_TREES, reported=["ginkgo-report"],
+                           known={}, copied={(pro["path"], 10)})["check"]
+    assert first["external_id"] == "qa-review-gate:trees:ginkgo-report=success:1"
+    saved = {"id": 1, "app": {"slug": "github-actions"}, "external_id": first["external_id"]}
+    monkeypatch.setattr(gate, "gh_api", lambda args, token, payload=None: {"check_runs": [saved]})
+    known = gate.tree_results("o/r", HEAD, "qa-test-run", "tok")
+    assert known == {"ginkgo-report": "success:1"}
+    states = gate.report_specs([{"SpecReports": [leaf(5, "passed", file=RUNNER + OSS)]}])
+    second = gate.decide_ci(run(), 1, two_tree_specs(), states, trees=PRO_TREES, reported=["oss-ginkgo-report"],
+                            known=known)["check"]
+    assert second["conclusion"] == "success"
+    assert second["title"] == "QA test run: 1 new spec(s) ran and passed, 1 not run (no PR run selects their label)"
+    assert "- ginkgo-report: success in an earlier run, 1 spec(s) not run there (no PR run selects their label)" in second["summary"]
+    assert second["external_id"] == "qa-review-gate:trees:ginkgo-report=success:1;oss-ginkgo-report=success"
 
 
 def test_ci_a_failed_tree_fails_the_gate_once_both_reported():
@@ -2321,7 +2541,7 @@ def test_mirror_status_repeats_the_newest_completed_check_run(monkeypatch):
     def actions_run(run_id, conclusion, status="completed", app="github-actions"):
         return {"app": {"slug": app}, "id": run_id, "status": status, "conclusion": conclusion,
                 "html_url": f"https://github.com/o/r/runs/{run_id}", "output": {"title": "QA review: " + "x" * 200}}
-    for conclusion, state in (("success", "success"), ("failure", "failure"), ("action_required", "failure")):
+    for conclusion, state in (("success", "success"), ("failure", "failure"), ("action_required", "pending"), ("cancelled", "failure")):
         writes = []
         def api(args, token, payload=None):
             if payload is not None:
@@ -2341,6 +2561,28 @@ def test_mirror_status_repeats_the_newest_completed_check_run(monkeypatch):
     assert writes == []  # no check-run from Actions on the head: nothing to repeat
 
 
+def test_mirror_status_waits_for_the_check_run_this_job_wrote(monkeypatch):
+    """vcluster-pro#2800: the list lacked the override written two seconds before, so the
+    status repeated the older "waiting for the panel review" run and the required check stayed red."""
+    old, new = ({"app": {"slug": "github-actions"}, "id": run_id, "status": "completed", "conclusion": conclusion}
+                for run_id, conclusion in ((5, "action_required"), (9, "success")))
+    # A newer run that has not finished (10) does not stand in for the write (9).
+    busy = {"app": {"slug": "github-actions"}, "id": 10, "status": "in_progress", "conclusion": None}
+    lists, writes, naps = [[old], [old, busy], [old, new, busy]], [], []
+    def api(args, token, payload=None):
+        if payload is not None:
+            writes.append(payload["state"])
+            return {}
+        return {"check_runs": lists.pop(0) if len(lists) > 1 else lists[0]}
+    monkeypatch.setattr(gate, "gh_api", api)
+    gate.mirror_status("o/r", "abc", "qa-review", "tok", "https://run", wrote=9, sleep=naps.append)
+    assert writes == ["success"] and naps == [2, 2]
+    lists[:] = [[old]]
+    with pytest.raises(gate.GateError, match="check-run 9 is not in the list"):
+        gate.mirror_status("o/r", "abc", "qa-review", "tok", "https://run", wrote=9, sleep=naps.append)
+    assert writes == ["success"]  # no status from a list that never showed the write
+
+
 def test_apply_calls_mirror_status_last_for_each_check_it_handles(monkeypatch):
     calls, runs = [], []
     def api(args, token, payload=None):
@@ -2358,7 +2600,7 @@ def test_apply_calls_mirror_status_last_for_each_check_it_handles(monkeypatch):
     decision = {"checks": [{"name": "qa-review", "head_sha": "abc", "conclusion": "success", "title": "QA review: passed", "summary": "s"},
                            pending_check()["check"]], "request_qa_review": False, "pr_number": 7}
     gate.apply(decision, "o/r", "tok", "", "https://run")
-    assert calls == ["check-run qa-review", "check-run qa-test-run", "status qa-review success", "status qa-test-run failure"]
+    assert calls == ["check-run qa-review", "check-run qa-test-run", "status qa-review success", "status qa-test-run pending"]
 
 
 def test_sweep_repairs_a_head_that_has_the_checks_but_no_status(monkeypatch, capsys):
@@ -2416,3 +2658,69 @@ def test_sweep_writes_the_status_of_a_check_the_head_has_when_the_other_check_is
     assert gate.sweep_one("o/r", "tok", 5, "5" * 40, QA_PATHS, "qa-review", "qa-test-run", "", "https://run", "loft-bot")
     assert order == ["status qa-review", "check-run qa-test-run", "status qa-test-run"]
 
+
+
+BEFORE = "b" * 40
+
+
+def push_after_override(monkeypatch, files, behind_by=0, overridden=("qa-review", "qa-test-run"), action="synchronize"):
+    """The decision for a person's push on top of `BEFORE`, a head that carries an override."""
+    event, _ = human_pr_event(files, action=action)
+    event["before"] = BEFORE
+    def api(args, token, payload=None):
+        if args[0] == "repos/o/r/pulls/12":
+            return event["pull_request"]
+        if "check-runs?" in args[0]:
+            name = args[0].split("check_name=")[1].split("&")[0]
+            if f"/commits/{BEFORE}/" in args[0] and name in overridden:
+                return {"check_runs": [{"id": 7, "app": {"slug": "github-actions"}, "external_id": gate.OVERRIDE_EXTERNAL_ID,
+                                        "output": {"title": f"{name}: overridden by @lead",
+                                                   "summary": "@lead overrode the panel verdict: stack\n\nThis override is for commit `bbbbbbb`."}}]}
+            return {"check_runs": []}
+        if f"/compare/{BEFORE}...{HEAD}" in args[0]:
+            return {"behind_by": behind_by, "files": [f if isinstance(f, dict) else {"filename": f} for f in files]}
+        return {"files": [f if isinstance(f, dict) else {"filename": f} for f in files]}
+    monkeypatch.setattr(gate, "gh_api", api)
+    monkeypatch.setattr(gate, "pr_diff", lambda *a: "")
+    return gate.decide_pull_request(event, "o/r", "tok", BOTS, QA_PATHS, "qa-review")
+
+
+def test_an_override_stays_after_a_push_that_changes_no_qa_owned_file(monkeypatch):
+    decision = push_after_override(monkeypatch, ["pkg/storage/controller.go"])
+    assert [(c["name"], c["conclusion"], c["head_sha"], c["external_id"], c["title"]) for c in decision["checks"]] == [
+        ("qa-review", "success", HEAD, gate.OVERRIDE_EXTERNAL_ID, "qa-review: overridden by @lead"),
+        ("qa-test-run", "success", HEAD, gate.OVERRIDE_EXTERNAL_ID, "qa-test-run: overridden by @lead")]
+    summary = decision["checks"][0]["summary"]
+    assert summary.startswith("@lead overrode the panel verdict: stack\n\nCarried from `bbbbbbb`")
+    assert "This override is for commit `bbbbbbb`" not in summary
+
+
+@pytest.mark.parametrize("files, behind_by, overridden, action", [
+    (["e2e/test_core/a_test.go"], 0, ("qa-review", "qa-test-run"), "synchronize"),  # the push changes a test
+    ([{"filename": "pkg/storage/a_test.go", "previous_filename": "e2e/test_core/a_test.go"}], 0,
+     ("qa-review", "qa-test-run"), "synchronize"),                                  # the push moves a test out of e2e
+    (["pkg/a.go"], 2, ("qa-review", "qa-test-run"), "synchronize"),                 # a force push or rebase
+    (["pkg/a.go"], 0, ("qa-review",), "synchronize"),                               # only one check was overridden
+    (["pkg/a.go"], 0, (), "synchronize"),                                           # no override to carry
+    (["pkg/a.go"], 0, ("qa-review", "qa-test-run"), "reopened"),                    # not a push
+])
+def test_an_override_does_not_carry_to_any_other_head(monkeypatch, files, behind_by, overridden, action):
+    decision = push_after_override(monkeypatch, files, behind_by, overridden, action)
+    assert all(c["external_id"] == gate.SCOPE_EXTERNAL_ID for c in decision["checks"])
+
+
+def test_an_override_note_says_which_push_keeps_it(monkeypatch):
+    posted = []
+    monkeypatch.setattr(gate, "gh_api", lambda args, token, payload=None: posted.append(payload) or {"id": 1} if payload else {})
+    decision = {"check": {"name": "qa-test-run", "head_sha": HEAD, "conclusion": "success", "summary": "s",
+                          "title": "QA test run: overridden by @x", "external_id": gate.OVERRIDE_EXTERNAL_ID},
+                "request_qa_review": False, "pr_number": 12}
+    gate.apply(decision, "o/r", "tok", "", "https://run")
+    assert "changes no file under a QA-owned path; any other push resets this check." in posted[0]["output"]["summary"]
+    assert "A new commit resets this check." not in posted[0]["output"]["summary"]
+
+
+def test_a_verdict_tells_the_author_how_to_decline_a_finding():
+    decision = gate.decide_review(review_event(body=marker(verdict="needs_human", classes="")), "loft-bot", "qa-review")
+    assert decision["check"]["title"] == "QA review: reply in the panel's threads, then comment /qa-review human for a person to decide"
+    assert "The panel does not read replies in its threads." in gate.decide_review(review_event(), "loft-bot", "qa-review")["check"]["summary"]

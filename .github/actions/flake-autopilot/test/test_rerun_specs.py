@@ -94,6 +94,19 @@ class HelpersTest(unittest.TestCase):
             rerun_specs.dispatched_runs("o/r", "2026-11-27T00:00:00Z")
         self.assertTrue(paths[0].startswith("repos/o/r/actions/workflows/e2e.yaml/runs"), "the dispatched runs are listed from the repository's e2e workflow")
 
+    def test_the_dispatch_pins_the_nightlys_platform_image_only_where_the_e2e_workflow_takes_it(self):
+        calls = []
+        digest = "ghcr.io/loft-sh/vcluster-platform@sha256:" + "a" * 64
+        with mock.patch("rerun_specs.gh", side_effect=lambda *a: calls.append(a) or ""):
+            with mock.patch.dict(os.environ, {"FLAKE_AUTOPILOT_E2E_OPTIONAL_INPUTS": "compose-with-pr,run-label,platform-image"}, clear=False):
+                rerun_specs.dispatch("o/r", "main", GROUP, "abc", "m1", platform_image=digest)
+                rerun_specs.dispatch("o/r", "main", GROUP, "abc", "m2")
+            rerun_specs.dispatch("o/r", "main", GROUP, "abc", "m3", platform_image=digest)
+        sent = [[a for a in c if "=" in a] for c in calls]
+        self.assertIn(f"platform-image={digest}", sent[0], "the Pro nightly pins :head to a digest; the rerun tests that build, not whatever head is now")
+        self.assertFalse([a for a in sent[1] if a.startswith("platform-image=")], "a nightly that recorded none leaves the e2e workflow its default")
+        self.assertFalse([a for a in sent[2] if a.startswith("platform-image=")], "loft-enterprise's e2e workflow takes no platform image")
+
     def test_a_workflow_without_run_label_degrades_to_unavailable_without_a_dispatch(self):
         group = dict(GROUP, reruns=1, rerun_reason="no evidence yet")
         with tempfile.TemporaryDirectory() as d:
@@ -131,11 +144,12 @@ class HelpersTest(unittest.TestCase):
     def test_main_passes_the_wait_and_the_arch_of_the_nightly(self):
         seen = {}
 
-        def fake_rerun(repo, ref, group, head_sha, run_id, runs, wait_minutes, now=None, arch=""):
-            seen.update(wait=wait_minutes, arch=arch, runs=runs, marker=run_id)
+        def fake_rerun(repo, ref, group, head_sha, run_id, runs, wait_minutes, now=None, arch="", platform_image=""):
+            seen.update(wait=wait_minutes, arch=arch, runs=runs, marker=run_id, platform_image=platform_image)
             return {"group": group["label"], "filter": group["filter"], "head_sha": head_sha, "arch": arch, "runs": [], "summary": {}, "hint": "unavailable"}
         with tempfile.TemporaryDirectory() as d:
-            nightly = {"latest_run": {"head_sha": "abc", "run_id": 99, "jobs": [{"name": "Run Ginkgo E2E tests", "labels": ["large-arm64-8_32-ubuntu2604"]}]}, "rerun_marker": "engqa-1"}
+            nightly = {"latest_run": {"head_sha": "abc", "run_id": 99, "jobs": [{"name": "Run Ginkgo E2E tests", "labels": ["large-arm64-8_32-ubuntu2604"]}],
+                                      "platform_image": "ghcr.io/loft-sh/vcluster-platform@sha256:" + "d" * 64}, "rerun_marker": "engqa-1"}
             with open(os.path.join(d, "n.json"), "w") as f:
                 json.dump(nightly, f)
             argv = ["rerun_specs.py", "--group-json", json.dumps(dict(GROUP, reruns=2, repeat=1)), "--nightly", os.path.join(d, "n.json"), "--wait-min", "90", "--out", os.path.join(d, "out.json"), "--summary", os.path.join(d, "s.md")]
@@ -143,7 +157,8 @@ class HelpersTest(unittest.TestCase):
                 rerun_specs.main()
             with open(os.path.join(d, "s.md")) as f:
                 self.assertIn("at `abc` on arm64", f.read())
-        self.assertEqual(seen, {"wait": 120, "arch": "arm64", "runs": 2, "marker": "engqa-1"})
+        self.assertEqual(seen, {"wait": 120, "arch": "arm64", "runs": 2, "marker": "engqa-1", "platform_image": "ghcr.io/loft-sh/vcluster-platform@sha256:" + "d" * 64},
+                         "the reruns get the nightly's arch and Platform build")
 
     def test_a_repeated_run_gets_more_wait(self):
         self.assertEqual(wait_for(GROUP, 90), 90)

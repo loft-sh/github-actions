@@ -69,6 +69,10 @@ inputs:
     description: 'Comma-separated artifact=path-prefix pairs: which Ginkgo report artifact covers which source tree. One tree by default; vcluster-pro adds oss-ginkgo-report=staging/github.com/loft-sh/vcluster/.'
     required: false
     default: 'ginkgo-report='
+  unselected-labels:
+    description: 'Comma-separated artifact=label pairs: a Ginkgo label that neither the PR run nor /test-e2e of that report tree can select. On an automated backport, a new spec with the label that no run attempted does not turn qa-test-run red when the source PR added the same spec. Empty by default: every skipped spec counts.'
+    required: false
+    default: ''
   e2e-workflows:
     description: 'Comma-separated names of the e2e workflows whose runs count for the test-run check: the same list as the caller''s workflow_run trigger. Empty: only the workflow of the run that finished.'
     required: false
@@ -114,6 +118,7 @@ runs:
         INPUT_TEST_CHECK_NAME: ${{ inputs.test-check-name }}
         INPUT_REPORT_TREES: ${{ inputs.report-trees }}
         INPUT_E2E_WORKFLOWS: ${{ inputs.e2e-workflows }}
+        INPUT_UNSELECTED_LABELS: ${{ inputs.unselected-labels }}
         INPUT_BASE_BOUND_WORKFLOWS: ${{ inputs.base-bound-workflows }}
         INPUT_PR_NUMBER: ${{ inputs.pr-number }}
         INPUT_QUEUED_SHA: ${{ inputs.queued-sha }}

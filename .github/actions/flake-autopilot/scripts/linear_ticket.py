@@ -353,7 +353,7 @@ def outcome(v, spec, tag, unread=False, again=""):
     if verdict == "not-found":
         return "I could not match this ticket to a test in the nightly reports.", [], [], SPEC_LINE.format(again=again)
     if verdict == "not-covered":
-        return "This ticket is about a vcluster or vcluster-pro test. I only cover the loft-enterprise nightly for now.", [], [], ""
+        return "This ticket is about another repository's test. I only cover the nightly of the repository I run in.", [], [], ""
     return f"{verdict}: {v.get('reason', '')}.", [], [], ""
 
 

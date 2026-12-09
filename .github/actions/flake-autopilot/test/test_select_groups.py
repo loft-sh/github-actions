@@ -219,11 +219,36 @@ class SelectTest(unittest.TestCase):
         data = nightly(failure("A one", ["feature: a"]), failure("B one", ["feature: b"]))
         verification = ("## Spec\n`A one`\n`e2e/a.go:1`\n\n## Root cause\nx\n\n## Verification\n"
                         "- Run 3 failed on `B one`, specs this PR does not touch\n")
-        prs = [{"number": 42, "url": "https://x/pull/42", "title": "fix", "body": verification}]
+        prs = [{"number": 42, "url": "https://x/pull/42", "title": "fix", "body": verification, "branch": "flake-fixer/1-a", "author": "vcluster-qa-bot[bot]"}]
         got = select(data, prs, max_groups=3, max_specs=5)
         self.assertEqual([g["label"] for g in got["selected"]], ["feature: b"], "B one failed in #42's feature runs; #42 is not its fix")
         self.assertEqual(got["skipped"][0]["skipped"], "open PR #42")
         self.assertEqual(select_groups.own_spec_text("Fixes `A one` by hand"), "Fixes `A one` by hand", "a person's PR without the section: the whole body")
+        for why, by in (("a person's PR", {"branch": "fix/a", "author": "someone"}), ("the bot's PR on another branch", {"branch": "fix/a", "author": "vcluster-qa-bot[bot]"}),
+                        ("a PR on the bot's branch prefix by a person", {"branch": "flake-fixer/1-a", "author": "someone"})):
+            got = select(data, [dict(prs[0], **by)], max_groups=3, max_specs=5)
+            self.assertEqual((got["selected"], len(got["skipped"])), ([], 2), f"{why} with a Spec heading: its whole body counts, only the fixer's own section is narrowed")
+
+    def test_a_spec_named_only_in_a_quote_or_a_code_block_stays_in_its_group(self):
+        data = nightly(failure("A one", ["feature: a"]))
+        for body in ("> Fixes `A one`", "```\n`A one` failed\n```", "~~~\n`A one` failed\n~~~", "  ~~~~ log\n`A one`\n  ~~~~", "```\n## Spec\n`A one`\n```",
+                     "````\n```\nend of a fence inside\n```\n`A one`\n````", "~~~\n```\n`A one`\n~~~", "```\n```go\n`A one`\n```", "Log:\n```\n`A one` failed",
+                     "- ~~~\n  `A one` failed\n  ~~~", "2) ```\n   `A one`\n   ```", "- > Fixes `A one`", "- log:\n\n  ```\n  x\n```\n`A one`",
+                     "- a\n  - b\n\n    ```\n    `A one`\n\n    ```", "- item\n\ntext\n  ```\n`A one`\n  ```", "- item\n```\n`A one`\n```",
+                     "- - -\n  ~~~text\n`A one`\n~~~", " 1.\n   ```\n`A one`\n```", "~~~\n    ~~~\n`A one`\n~~~", "> a quote\n`A one`", "    `A one`",
+                     "<!--\n`A one`\n-->", "Adds a step. <!-- `A one` -->", "Adds <!-- a\n`A one`\n-->"):
+            got = select(data, [{"number": 42, "url": "https://x/pull/42", "title": "ci", "body": body}], max_groups=3, max_specs=5)
+            self.assertEqual(([g["label"] for g in got["selected"]], got["skipped"]), (["feature: a"], []), f"{body!r} is an example, not the PR's own words")
+        for body in ("```x``` is inline code.\nFixes `A one`", "```\nlog\n```\nFixes `A one`", "~~~\nlog\n~~~ \nFixes `A one`", "```\nlog\n``` \nFixes `A one`",
+                     "- Log:\n\n  ```text\n  runner exited\n\nFixes `A one`", "- a\n  - b\n\n    ```\n    log\n  Fixes `A one`",
+                     "- Log:\n  ```\n  x\n  ```\n- Fixes `A one`", "    ```\nFixes `A one`", "<!--\n```\n-->\nFixes `A one`",
+                     "Fixes `A one` <!-- see the run -->", "Adds <!-- a\n\n`A one` -->"):
+            got = select(data, [{"number": 42, "url": "https://x/pull/42", "title": "ci", "body": body}], max_groups=3, max_specs=5)
+            self.assertEqual(got["skipped"][0]["skipped"], "open PR #42", f"{body!r}: the name is outside the code block")
+        fixer = {"number": 42, "url": "https://x/pull/42", "title": "fix", "branch": "flake-fixer/1-b", "author": "vcluster-qa-bot[bot]",
+                 "body": "An example:\n```\n## Spec\n`A one`\n```\n\n## Spec\n`B one`\n"}
+        got = select(data, [fixer], max_groups=3, max_specs=5)
+        self.assertEqual(([g["label"] for g in got["selected"]], got["skipped"]), (["feature: a"], []), "a Spec heading inside a fence is not the fixer PR's own section")
 
     def test_too_many_failures_stops(self):
         data = nightly(*[failure(f"S{i}", ["feature: a"]) for i in range(6)])
@@ -250,6 +275,18 @@ class SelectTest(unittest.TestCase):
         data = nightly(failure("S", ["feature: a"]), reasons=["BeforeSuite failed"])
         got = select(data, [], 3, 5)
         self.assertEqual(got["stop_reason"], "suite-failure: BeforeSuite failed")
+
+    def test_suites_ginkgo_never_ran_do_not_stop_and_are_named_in_the_summary(self):
+        data = nightly(failure("S", ["feature: a"]))
+        data["latest_run"]["suites_not_run"] = ["e2e/calico", "e2e/customer", "e2e/selinux"]
+        got = select(data, [], 3, 5)
+        self.assertEqual(got["stop_reason"], "")
+        self.assertEqual(len(got["selected"]), 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "summary.md")
+            write_summary(path, got)
+            with open(path) as f:
+                self.assertIn("- Suites not run: e2e/calico, e2e/customer, e2e/selinux (Ginkgo stopped after the first failing suite", f.read())
 
     def test_nothing_failed_stops(self):
         got = select(nightly(), [], 3, 5)

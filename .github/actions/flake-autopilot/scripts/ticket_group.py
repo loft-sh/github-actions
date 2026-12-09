@@ -13,11 +13,9 @@ import subprocess
 import sys
 import urllib.parse
 
-from agent_result import BOT_BRANCH_PREFIX
 from collect_nightly import failure_entry, FAIL_STATES, fetch_reports, fetch_run, gh_api, run_jobs, setting, write_output
-from known_issues import BOT_LOGIN
 from rerun_specs import optional_inputs
-from select_groups import ginkgo_filter, group_label, history_marks, names_spec, open_prs, select, spec_for_agent
+from select_groups import BOT_LOGIN, fixer_pr, ginkgo_filter, group_label, history_marks, open_prs, own_words, pr_names_spec, select, spec_for_agent
 from verify_fix import pr_files
 
 GONE_NIGHTS = 3
@@ -26,9 +24,31 @@ EVIDENCE_REPEAT = 1
 MIN_PASSES_SINCE_FIX = 3
 MIN_PASSES_ON_A_GUESS = 10
 EVIDENCE_REASON = "no failure in the window: {runs} runs at main's head, {passes} passes each, say whether it still fails"
-OTHER_REPO = re.compile(r"(?i)vcluster-pro|github\.com/loft-sh/vcluster/")
-OTHER_REPO_RUN = re.compile(r"github\.com/loft-sh/(?:vcluster|vcluster-pro)/actions/runs/|(?<![\w/])test/e2e_")
-NOT_COVERED = {"verdict": "not-covered", "reason": "the ticket is about another repository's tests; only the loft-enterprise nightly is covered for now"}
+REPO_MARKS = {name: rf"https?://github\.com/loft-sh/{name}/" for name in ("loft-enterprise", "vcluster", "vcluster-pro")}
+RUN_URL = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/actions/runs/")
+OSS_TEST_PATH = re.compile(r"(?<![\w/])test/e2e_")
+
+
+def other_repository_run(text, repo):
+    """Whether the ticket points at another repository's run: a run URL of one, or the OSS repository's `test/e2e_`
+    path from anywhere but the vcluster repositories."""
+    if any(m.group(1).lower() != repo.lower() for m in RUN_URL.finditer(text)):
+        return True
+    return OSS_TEST_PATH.search(text) is not None and repo.rsplit("/", 1)[-1].lower() not in ("vcluster", "vcluster-pro")
+
+
+def mentions_other_repository(text, repo):
+    """Whether the ticket links to one of the other repositories the autopilot knows, for a ticket that names no spec
+    here. Only a GitHub link counts: a local path that contains a repository's name, such as vcluster-pro's staged OSS
+    tree under `staging/github.com/loft-sh/vcluster/`, is this repository's."""
+    marks = [p for name, p in REPO_MARKS.items() if name != repo.rsplit("/", 1)[-1].lower()]
+    return bool(marks) and re.search("(?i)" + "|".join(marks), text) is not None
+
+
+def not_covered(repo):
+    return {"verdict": "not-covered", "reason": f"the ticket is about another repository's tests; only the {repo} nightly is covered"}
+
+
 PR_STATUS = re.compile(r"\A\s*<!-- flake-autopilot-status -->\s*>[^\n]*?\*\*Status:\*\*(.*?)<!-- /flake-autopilot-status -->", re.S)
 MAX_STATUS_CHARS = 300
 MAX_QUIET_MATCHES = 8
@@ -86,31 +106,54 @@ def closes_ticket(text, ticket_id):
     return re.search(r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+\[?" + re.escape(ticket_id) + r"\b", text) is not None
 
 
+def pr_closes_ticket(pr, ticket_id):
+    """`closes_ticket` on the PR's own words, its title and its body read apart, as GitHub renders each."""
+    return closes_ticket(own_words(pr.get("title")) + "\n" + own_words(pr.get("body")), ticket_id)
+
+
 def pr_status(pr):
     """What the status line on top of the bot's own fix PR says, for example that it needs a person; "" for any
     other PR, whose body a person wrote."""
-    if not (str(pr.get("branch") or "").startswith(BOT_BRANCH_PREFIX) and BOT_LOGIN in str(pr.get("author") or "")):
+    if not fixer_pr(pr):
         return ""
     m = PR_STATUS.match((pr.get("body") or "").replace("\r\n", "\n"))
     return " ".join(m.group(1).split())[:MAX_STATUS_CHARS] if m else ""
 
 
-def changes_the_code(repo, number, specs):
-    """Whether the merged PR changed one of the specs' files or any file outside .github/: a PR that only names a spec
-    in its text, such as a CI change that quotes it, fixed nothing. An unreadable file list counts as no fix."""
+def changes_code(repo, number):
+    """True when the pull request changes a file outside `.github/`, a renamed file's old path included; False when it
+    changes only CI files, or when its files could not be read."""
     try:
-        files = pr_files(repo, number)
-    except (subprocess.CalledProcessError, ValueError) as e:
-        print(f"::warning::the files of merged PR #{number} could not be read, so it does not count as a fix: {e}", file=sys.stderr)
+        return any(not f.startswith(".github/") for f in pr_files(repo, number))
+    except (RuntimeError, subprocess.CalledProcessError, ValueError, KeyError, TypeError) as e:
+        print(f"::warning::could not read the files of PR #{number}, it does not count as a fix: {e}", file=sys.stderr)
         return False
-    own = {s.get("file") for s in specs}
-    return any(f in own or not f.startswith(".github/") for f in files)
+
+
+def head_branch(repo, number):
+    """The PR's branch, or None when it cannot be read."""
+    try:
+        return (gh_api(f"repos/{repo}/pulls/{number}").get("head") or {}).get("ref") or ""
+    except (subprocess.CalledProcessError, ValueError, AttributeError) as e:
+        print(f"::warning::could not read the branch of PR #{number}, it does not count as a fix: {e}", file=sys.stderr)
+        return None
+
+
+def merged_names_spec(repo, pr, full_name):
+    """`pr_names_spec` for a merged PR from the search, which carries no branch. Only a PR the bot opened needs it, to
+    tell whether its `## Spec` section is the part that counts; one whose branch cannot be read does not count."""
+    named = pr_names_spec(pr, full_name)
+    if not named or BOT_LOGIN not in pr["author"]:
+        return named
+    branch = head_branch(repo, pr["number"])
+    return branch is not None and pr_names_spec(dict(pr, branch=branch), full_name)
 
 
 def merged_fixes(repo, ticket_id, *specs):
-    """Merged PRs that close the ticket or name one of the specs whole, by the search index, confirmed on their title or
-    body. One search for the ticket and one for each distinct spec text."""
-    found = {}
+    """Merged PRs that close the ticket, or that name one of the specs whole in their own words (in the fixer's PR, its
+    `## Spec` section) and change a file outside `.github/`, by the search index, confirmed on their title, body and
+    files. One search for the ticket and one for each distinct spec text."""
+    found, checked = {}, set()
     for term in dict.fromkeys([ticket_id] + [spec.get("leaf") or spec["full_name"] for spec in specs]):
         query = urllib.parse.quote(f'repo:{repo} is:pr is:merged "{term}"', safe="")
         try:
@@ -119,10 +162,11 @@ def merged_fixes(repo, ticket_id, *specs):
             print(f"::warning::search for merged PRs naming {term!r} failed: {e}", file=sys.stderr)
             continue
         for item in data.get("items") or []:
-            text = (item.get("title") or "") + "\n" + (item.get("body") or "")
-            if not (closes_ticket(text, ticket_id) or any(names_spec(text, spec["full_name"]) for spec in specs)):
+            if item["number"] in checked:
                 continue
-            if item["number"] not in found and changes_the_code(repo, item["number"], specs):
+            checked.add(item["number"])
+            pr = {"number": item["number"], "title": item.get("title") or "", "body": item.get("body") or "", "author": (item.get("user") or {}).get("login") or "", "branch": ""}
+            if pr_closes_ticket(pr, ticket_id) or (any(merged_names_spec(repo, pr, spec["full_name"]) for spec in specs) and changes_code(repo, item["number"])):
                 found[item["number"]] = {"number": item["number"], "url": item.get("html_url"), "title": item.get("title"),
                                          "merged_at": (item.get("pull_request") or {}).get("merged_at") or ""}
     return sorted(found.values(), key=lambda p: p["merged_at"], reverse=True)
@@ -169,15 +213,15 @@ def verdict_of(result, prs, root, repo, fixes=None):
     nights = len(result["window"])
     t = result["ticket"]
     text = (t.get("title") or "") + "\n" + (t.get("description") or "")
-    if OTHER_REPO_RUN.search(text):
-        return dict(NOT_COVERED)
+    if other_repository_run(text, repo):
+        return not_covered(repo)
     if result["status"] == "none":
-        if OTHER_REPO.search(text):
-            return dict(NOT_COVERED)
+        if mentions_other_repository(text, repo):
+            return not_covered(repo)
         return {"verdict": "not-found", "reason": f"nothing in the ticket names a spec of the last {nights} nightlies"}
     if result["status"] == "many":
         quiet = quiet_matches(result["matches"], result["window"])
-        if quiet and any(closes_ticket((p.get("title") or "") + "\n" + p["body"], t["id"]) or any(names_spec(p["body"], m["full_name"]) for m in quiet) for p in prs):
+        if quiet and any(pr_closes_ticket(p, t["id"]) or any(pr_names_spec(p, m["full_name"]) for m in quiet) for p in prs):
             quiet = []
         if quiet and (merged_fixes(repo, t["id"], *quiet) if fixes is None else fixes):
             quiet = []
@@ -189,7 +233,7 @@ def verdict_of(result, prs, root, repo, fixes=None):
         out.update({key: result[key] for key in ("pick_reason", "pick_guess") if result.get(key)})
         return out
     spec = result["spec"]
-    pr = next((p for p in prs if closes_ticket((p.get("title") or "") + "\n" + p["body"], t["id"]) or names_spec(p["body"], spec["full_name"])), None)
+    pr = next((p for p in prs if pr_closes_ticket(p, t["id"]) or pr_names_spec(p, spec["full_name"])), None)
     if pr:
         status = pr_status(pr)
         return {"verdict": "in-flight", "reason": f"open PR #{pr['number']} already closes the ticket or names the spec",
