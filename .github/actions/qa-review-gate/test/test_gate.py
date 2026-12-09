@@ -2489,7 +2489,7 @@ def test_mirror_status_repeats_the_newest_completed_check_run(monkeypatch):
     def actions_run(run_id, conclusion, status="completed", app="github-actions"):
         return {"app": {"slug": app}, "id": run_id, "status": status, "conclusion": conclusion,
                 "html_url": f"https://github.com/o/r/runs/{run_id}", "output": {"title": "QA review: " + "x" * 200}}
-    for conclusion, state in (("success", "success"), ("failure", "failure"), ("action_required", "failure")):
+    for conclusion, state in (("success", "success"), ("failure", "failure"), ("action_required", "pending"), ("cancelled", "failure")):
         writes = []
         def api(args, token, payload=None):
             if payload is not None:
@@ -2548,7 +2548,7 @@ def test_apply_calls_mirror_status_last_for_each_check_it_handles(monkeypatch):
     decision = {"checks": [{"name": "qa-review", "head_sha": "abc", "conclusion": "success", "title": "QA review: passed", "summary": "s"},
                            pending_check()["check"]], "request_qa_review": False, "pr_number": 7}
     gate.apply(decision, "o/r", "tok", "", "https://run")
-    assert calls == ["check-run qa-review", "check-run qa-test-run", "status qa-review success", "status qa-test-run failure"]
+    assert calls == ["check-run qa-review", "check-run qa-test-run", "status qa-review success", "status qa-test-run pending"]
 
 
 def test_sweep_repairs_a_head_that_has_the_checks_but_no_status(monkeypatch, capsys):
