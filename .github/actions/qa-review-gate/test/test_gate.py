@@ -1611,13 +1611,13 @@ def go_file(*contexts):
 def test_copied_specs_needs_the_same_enclosing_containers_and_no_extra_copy(monkeypatch):
     """A conflict fix can drop the copied It("works") and add another It("works") under a new
     Context: file and text match, the spec does not."""
-    def copied(head, source):
+    def copied(head, source, patch=None):
         def api(args, token, payload=None):
             if args[0] == "repos/o/r/pulls/4":
                 return {"head": {"sha": OTHER}}
             if "/files?" in args[0]:
                 lines = source.splitlines()
-                return [[{"filename": "e2e/a.go", "patch": f"@@ -0,0 +1,{len(lines)} @@\n" + "\n".join("+" + l for l in lines)}]]
+                return [[{"filename": "e2e/a.go", "patch": patch or f"@@ -0,0 +1,{len(lines)} @@\n" + "\n".join("+" + l for l in lines)}]]
             text = head if args[0].endswith(HEAD) else source
             return {"encoding": "base64", "content": base64.b64encode(text.encode()).decode()}
         monkeypatch.setattr(gate, "gh_api", api)
@@ -1634,8 +1634,16 @@ def test_copied_specs_needs_the_same_enclosing_containers_and_no_extra_copy(monk
     def split(name):
         return f'var _ = Describe("registry", func() {{\n\tContext(\n\t\t"{name}",\n\t\tfunc() {{\n\t\t\tIt("works", func() {{}})\n\t\t}},\n\t)\n}})'
     assert gate.spec_chains(split("ECR")) == {5: (None, "works")}
-    assert copied(split("registry mirror"), split("ECR")) == set()
-    assert copied(split("ECR"), split("ECR")) == set()
+    only_it = '@@ -4,0 +5,1 @@\n+\t\t\tIt("works", func() {})'  # a source patch that reaches `chained`
+    assert copied(split("registry mirror"), split("ECR"), only_it) == set()
+    assert copied(split("ECR"), split("ECR"), only_it) == set()
+    # A raw string whose lines start at column 0 does not end the containers around it.
+    def manifest(name):
+        return f'var _ = Describe("registry", func() {{\n\tContext("{name}", func() {{\n\t\tpod := `\nkind: Pod\n`\n\t\tIt("works", func() {{}})\n\t}})\n}})'
+    assert gate.spec_chains(manifest("ECR")) == {6: (("registry", "ECR"), "works")}
+    only_it = '@@ -5,0 +6,1 @@\n+\t\tIt("works", func() {})'
+    assert copied(manifest("registry mirror"), manifest("ECR"), only_it) == set()
+    assert copied(manifest("ECR"), manifest("ECR"), only_it) == {("e2e/a.go", 6)}
 
 
 def test_spec_chains_reads_the_enclosing_containers_from_the_indentation():
