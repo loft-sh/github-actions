@@ -204,7 +204,7 @@ left the diff unchanged (a rebase): GitHub then moves this approver's approval t
 the new head, and the gate keeps its bot pass there (ENGQA-1983). In a repo that
 runs the QA review gate (`qa-review-gate`), the gate gives its bot pass
 (`qa-review` from GitHub Actions with the external id `qa-review-gate:bot`) only
-to a head the bot itself made. When the newest `qa-review` run on the head is
+to a head the bot itself made, or to a rebase that kept this approver's approval. When the newest `qa-review` run on the head is
 anything else (an out-of-scope pass, a panel verdict, an override), neither
 approval path approves, so a person who pushes a conflict fix cannot merge it on
 the bot's approval alone. A repo without the gate has no such run and is not
