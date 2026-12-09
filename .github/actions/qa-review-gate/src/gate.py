@@ -433,9 +433,13 @@ def decide_pull_request(event, repo, token, bots, qa_paths, check_name, test_che
     approved = approved_backport(pr, repo, token, bots, check_name, test_check) if event.get("action") == "synchronize" else None
     if approved:
         return {"checks": approved, "request_qa_review": False, "pr_number": pr.get("number")}
-    decision = (carry_override(event, repo, token, qa_paths, check_name, test_check)
-                or decide_scope(event, repo, token, qa_paths, check_name, test_check))
-    if backports_pass and event.get("action") == "synchronize" and bots.get(bot_pr(pr, bots)) == "backport/":
+    carried = carry_override(event, repo, token, qa_paths, check_name, test_check)
+    if carried:
+        return carried
+    decision = decide_scope(event, repo, token, qa_paths, check_name, test_check)
+    # A re-run on a head the panel, a person or an override already decided must not write over it.
+    if (backports_pass and event.get("action") == "synchronize" and bots.get(bot_pr(pr, bots)) == "backport/"
+            and scope_writable(repo, (pr.get("head") or {}).get("sha", ""), check_name, graded, token)):
         return backport_pass(decision, pr, check_name)
     return decision
 

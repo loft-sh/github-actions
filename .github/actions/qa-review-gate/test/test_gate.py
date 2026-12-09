@@ -988,6 +988,35 @@ def test_the_backport_pass_needs_a_loft_bot_backport_and_the_input(monkeypatch, 
     assert before["checks"][0]["external_id"] != gate.BACKPORT_EXTERNAL_ID
 
 
+@pytest.mark.parametrize("newest", [
+    {"external_id": "qa-review-gate:verdict^release-5.0", "conclusion": "failure"},
+    {"external_id": gate.HUMAN_EXTERNAL_ID, "conclusion": "action_required"},
+])
+def test_a_rerun_on_a_backport_head_already_decided_writes_no_backport_pass(monkeypatch, newest):
+    pr = {**backport_pr(), "base": {"sha": BASE, "ref": "release-5.0"}}
+    run = {"app": {"slug": "github-actions"}, "id": 5, "status": "completed", **newest}
+    def api(args, token, payload=None):
+        if args[0] == "repos/o/r/pulls/9444":
+            return pr
+        if args[0].startswith("repos/o/r/pulls/9444/reviews"):
+            return [[]]
+        if "check-runs?" in args[0]:
+            return {"check_runs": [run]}
+        return {"files": [{"filename": "e2e/suite_test.go"}]}
+    monkeypatch.setattr(gate, "gh_api", api)
+    decision = gate.decide_pull_request(backport_event(pr, sender="roehrijn", action="synchronize"), "o/r", "tok",
+                                        BOTS, QA_PATHS, "qa-review", backports_pass=True)
+    assert decision == {"skip": "the panel's verdict, a request for a person or an override owns both checks"}
+
+
+def test_a_carried_override_on_a_backport_stays_an_override(monkeypatch):
+    carried = {"checks": [{"name": n, "head_sha": HEAD, "conclusion": "success", "external_id": gate.OVERRIDE_EXTERNAL_ID,
+                           "title": "QA review: overridden by @sowmyav27", "summary": "s"} for n in ("qa-review", "qa-test-run")],
+               "request_qa_review": False, "pr_number": 9444}
+    monkeypatch.setattr(gate, "carry_override", lambda *a, **k: carried)
+    assert declined_backport(monkeypatch, ["pkg/a_test.go"], backports_pass=True) == carried
+
+
 @pytest.mark.parametrize("action", ["edited", "reopened"])
 def test_an_edit_of_a_backport_does_not_write_the_backport_pass(monkeypatch, action):
     pr = {**backport_pr(), "base": {"sha": BASE, "ref": "release-5.0"}}

@@ -64,8 +64,11 @@ so a conflict fix does not wait for the panel or a QA override.
 
 - The run has the external id `qa-review-gate:backport`, not the bot pass. So
   `auto-approve-bot-prs` does not approve the head. A developer approves it.
-- `qa-test-run` is graded as before: out of scope, a carried override, or waiting for an
-  e2e run of the new specs.
+- `qa-test-run` is graded as before: out of scope, or waiting for an e2e run of the new specs.
+- A QA override that carries to the new head stays on both checks, so a later `block` does
+  not replace it.
+- A re-run of the job on a head that already has a panel verdict, a request for a person or
+  an override writes no new green.
 - A later panel verdict of `block` on the same head turns `qa-review` red. A `pass`,
   `needs_human` or `not_run` verdict, or a scope regrade, keeps the green.
 - Only a `synchronize` event writes it. An `edited` or `reopened` event does not replace a verdict.
