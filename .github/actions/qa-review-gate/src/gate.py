@@ -24,7 +24,11 @@ Event shapes, all read from GITHUB_EVENT_PATH:
   that did not run, or did not pass, turns `qa-test-run` red. The diff is the compare of the
   PR base with the run's own head, so it describes the commits the run tested. A run whose head
   is no longer the PR head is superseded and ignored; a finished run without a report asks a
-  person. `qa-review` is never touched.
+  person. `qa-review` is never touched. `unselected-labels` names, per report tree, a label the
+  caller's PR run and `/test-e2e` never select. On an automated backport, a new spec with that
+  label that no run attempted is listed and does not turn the check red, but only when the
+  source PR added the same spec under the same containers: a spec written while resolving
+  conflicts gets no pass.
 - pull_request (opened) by a trusted bot: an automated backport (`loft-bot`, `backport/`) was
   reviewed on main; a flake-fixer PR (`vcluster-qa-bot[bot]`, `flake-fixer/`) ran the QA review
   itself. On the head the bot opened the PR with, both check-runs complete as success at once,
@@ -39,6 +43,7 @@ function that creates check-runs.
 """
 
 import base64
+from collections import Counter
 from fnmatch import fnmatchcase
 import glob
 import io
@@ -64,12 +69,18 @@ MEMBER_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
 ADDED_SPEC = re.compile(r'^\+[^+].*\b[FPX]?(?:It|Specify|Entry)\s*\(\s*"((?:[^"\\]|\\.)*)"')
 ADDED_DECLARATION = re.compile(r'^\+[^+].*\b[FPX]?(?:It|Specify|Entry|Describe|Context|When|DescribeTable)\s*\(')
 LITERAL_DECLARATION = re.compile(r'^\+[^+].*\b[FPX]?(?:It|Specify|Entry|Describe|Context|When|DescribeTable)\s*\(\s*"(?:[^"\\]|\\.)*"')
+SPEC_LINE = re.compile(r'\b[FPX]?(?:It|Specify|Entry)\s*\(\s*"((?:[^"\\]|\\.)*)"')
+CONTAINER_LINE = re.compile(r'\b[FPX]?(?:Describe|Context|When|DescribeTable)\s*\(\s*"((?:[^"\\]|\\.)*)"')
+CONTAINER_OPEN = re.compile(r'\b[FPX]?(?:Describe|Context|When|DescribeTable)\s*\(')
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)")
 GO_ESCAPES = {"n": "\n", "t": "\t", "r": "\r"}
 # Ginkgo states, worst last; two reports for one spec keep the worst.
 STATE_RANK = {"passed": 0, "": 1, "pending": 2, "skipped": 3, "timedout": 4, "interrupted": 4,
               "aborted": 4, "panicked": 5, "failed": 5}
 REPORT_ARTIFACT = "ginkgo-report"
+UNSELECTED = "skipped, no PR run selects its label"  # see `unselected-labels`
+# The backport branch names the PR it copies; the bot repeats the name on a retry (pr-9_pr-9).
+SOURCE_PR = re.compile(r"/pr-(\d+)(?:_pr-\1)*$")
 DEFAULT_TREES = f"{REPORT_ARTIFACT}="
 TREES_EXTERNAL_ID = "qa-review-gate:trees:"
 OPENER_EXTERNAL_ID = "qa-review-gate-provisional-opener"
@@ -669,12 +680,12 @@ def parse_time(text):
     return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
 
 
-def report_specs(report, states=None, idle=None, started=None):
+def report_specs(report, states=None, idle=None, started=None, unselected=None):
     """{(file, line): state} for every leaf spec in a Ginkgo JSON report (a list of suites).
     The file is the runner's absolute path; spec_state matches it by suffix. A dry-run suite
     reports `passed` without running, so it is left out. With `idle`, a spec the run never
-    attempted (a label filter skipped it: NumAttempts 0) goes there instead. `started`
-    collects when each attempted spec last started."""
+    attempted (a label filter skipped it: NumAttempts 0) goes there instead, as UNSELECTED when
+    it carries the `unselected` label. `started` collects when each attempted spec last started."""
     states = {} if states is None else states
     for suite in report if isinstance(report, list) else []:  # a failure dump beside the report is no report
         if (suite.get("SuiteConfig") or {}).get("DryRun"):
@@ -684,7 +695,10 @@ def report_specs(report, states=None, idle=None, started=None):
                 loc = spec.get("LeafNodeLocation") or {}
                 key = (loc.get("FileName", ""), loc.get("LineNumber", 0))
                 attempted = idle is None or spec.get("NumAttempts", 1) != 0
-                merge_state(states if attempted else idle, key, spec.get("State", ""))
+                groups = (spec.get("ContainerHierarchyLabels") or []) + [spec.get("LeafNodeLabels")]
+                labels = [label for group in groups for label in group or []]  # a container without labels is null
+                state = spec.get("State", "") if attempted or unselected not in labels else UNSELECTED
+                merge_state(states if attempted else idle, key, state)
                 when = parse_time(spec.get("StartTime"))
                 if attempted and started is not None and when and when > started.get(key, when.min.replace(tzinfo=timezone.utc)):
                     started[key] = when
@@ -733,14 +747,92 @@ def spec_tree(spec, trees):
                key=lambda a: len(trees[a]), default=REPORT_ARTIFACT)
 
 
-def grade(run, added, states):
-    """(conclusion, lines) for the specs of one tree against that tree's report."""
-    graded = [(f"{s['path']}:{s['line']} {s['text']}", spec_state(states, s)) for s in added]
+def parse_unselected(text):
+    """{report artifact: label} from `artifact=label,artifact=label`."""
+    labels = {}
+    for item in filter(None, (s.strip() for s in (text or "").split(","))):
+        artifact, sep, label = item.partition("=")
+        if not sep or not artifact or not label:
+            raise GateError(f"unselected-labels entry must be artifact=label, got {item!r}")
+        labels[artifact] = label
+    return labels
+
+
+def spec_chains(source):
+    """{line: (enclosing container texts, spec text)} for each literal spec in a Go file. The
+    containers come from the indentation gofmt writes: a `Describe`, `Context`, `When` or
+    `DescribeTable` encloses the lines below it that are indented deeper. The containers are
+    None when one of them has no title on its own line (gofmt may put it on the next line, or
+    it is computed): then the spec's place is not known."""
+    chains, stack = {}, []
+    for number, raw in enumerate(source.splitlines(), 1):
+        if not raw.strip():
+            continue
+        indent = len(raw) - len(raw.lstrip("\t"))
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        container, spec = CONTAINER_LINE.search(raw), SPEC_LINE.search(raw)
+        if spec:
+            texts = tuple(text for _, text in stack)
+            chains[number] = (None if None in texts else texts, unescape_go(spec.group(1)))
+        elif container or CONTAINER_OPEN.search(raw):
+            stack.append((indent, unescape_go(container.group(1)) if container else None))
+    return chains
+
+
+def chained(specs, repo, sha, token):
+    """{(path, line): (path, containers, text)} for `specs`, read from their files at `sha`."""
+    files, keys = {}, {}
+    for spec in specs:
+        path = spec["path"]
+        if path not in files:
+            blob = gh_api([f"repos/{repo}/contents/{path}?ref={sha}"], token)
+            if blob.get("encoding") != "base64":
+                raise GateError(f"{path} at {sha[:7]} is too large to read")
+            files[path] = spec_chains(base64.b64decode(blob.get("content") or "").decode("utf-8"))
+        containers, text = files[path].get(spec["line"], (None, None))
+        if text != spec["text"] or containers is None:
+            raise GateError(f"cannot tell where {path}:{spec['line']} sits at {sha[:7]}")
+        keys[(path, spec["line"])] = (path, containers, text)
+    return keys
+
+
+def copied_specs(pr, repo, token, bots, added, head):
+    """The (path, line) of the specs an automated backport copied from its source PR: the same
+    file, text and enclosing containers, and no more often than the source PR added them (a
+    copy and a new spec that look the same both stay required). Empty for any other PR, and
+    when the match cannot be established: the source PR or a file cannot be read or parsed."""
+    source = SOURCE_PR.search((pr.get("head") or {}).get("ref") or "")
+    if (bots or {}).get(bot_pr(pr, bots or {})) != "backport/" or not source:
+        return set()
+    try:
+        number = source.group(1)
+        source_head = gh_api([f"repos/{repo}/pulls/{number}"], token)["head"]["sha"]
+        pages = gh_api([f"repos/{repo}/pulls/{number}/files?per_page=100", "--paginate", "--slurp"], token)
+        diff = "\n".join(f"+++ b/{f.get('filename', '')}\n{f.get('patch') or ''}" for page in pages for f in page)
+        paths = {s["path"] for s in added}
+        theirs = Counter(chained([s for s in added_specs(diff) if s["path"] in paths], repo, source_head, token).values())
+        ours = chained(added, repo, head, token)
+    except (GateError, KeyError, ValueError):
+        return set()
+    here = Counter(ours.values())
+    return {where for where, key in ours.items() if here[key] <= theirs[key]}
+
+
+def grade(run, added, states, copied=()):
+    """(conclusion, lines, bad, unselected) for the specs of one tree against that tree's report.
+    A spec in `copied` (see copied_specs) that no run attempted because of its label does not count."""
+    def excused(s):
+        return spec_state(states, s) == UNSELECTED and (s["path"], s["line"]) in copied
+    unselected = [f"- not run, no PR run selects its label: {s['path']}:{s['line']} {s['text']}"
+                  for s in added if excused(s)]
+    graded = [(f"{s['path']}:{s['line']} {s['text']}", spec_state(states, s)) for s in added if not excused(s)]
     missing = [f"- did not run: {label}" for label, state in graded if state is None]
     not_passed = [f"- {label} ({state})" for label, state in graded if state not in (None, "passed")]
     if missing or not_passed:
-        return "failure", missing + not_passed, len(missing) + len(not_passed)
-    return "success", [f"- {len(added)} spec(s) ran and passed in {run.get('html_url', '')}"], 0
+        return "failure", missing + not_passed + unselected, len(missing) + len(not_passed), len(unselected)
+    passed = [f"- {len(graded)} spec(s) ran and passed in {run.get('html_url', '')}"] if graded else []
+    return "success", passed + unselected, 0, len(unselected)
 
 
 def trees_id(results):
@@ -759,7 +851,7 @@ def tree_results(repo, head, test_check, token, base=""):
 
 
 def decide_ci(run, pr_number, added, states, test_check="qa-test-run", trees=None,
-              reported=None, known=None):
+              reported=None, known=None, copied=()):
     """Compare the PR's new specs with what the e2e run reported. With several trees, this run
     grades the trees it reported on; `known` carries the other trees' results from earlier runs,
     and the check completes only when every tree with new specs has a result."""
@@ -769,17 +861,23 @@ def decide_ci(run, pr_number, added, states, test_check="qa-test-run", trees=Non
         return {"skip": "the PR adds no e2e spec"}
     trees = trees or {REPORT_ARTIFACT: ""}
     reported = set(reported) if reported is not None else set(trees)
-    results, lines, bad = dict(known or {}), [], 0
+    results, lines, bad, unselected = dict(known or {}), [], 0, 0
     by_tree = {}
     for s in added:
         by_tree.setdefault(spec_tree(s, trees), []).append(s)
     for artifact, specs in by_tree.items():
         if artifact in reported:
-            results[artifact], tree_lines, tree_bad = grade(run, specs, states)
+            results[artifact], tree_lines, tree_bad, tree_unselected = grade(run, specs, states, copied)
             bad += tree_bad
+            unselected += tree_unselected
+            if tree_unselected and results[artifact] == "success":  # a later run of another tree reads the count back from the saved result
+                results[artifact] += f":{tree_unselected}"
             lines += ([f"{artifact}:"] if len(trees) > 1 else []) + tree_lines
         elif artifact in results:
-            lines.append(f"- {artifact}: {results[artifact]} in an earlier run")
+            conclusion, _, earlier = results[artifact].partition(":")
+            unselected += int(earlier or 0)
+            lines.append(f"- {artifact}: {conclusion} in an earlier run"
+                         + (f", {earlier} spec(s) not run there (no PR run selects their label)" if earlier else ""))
     waiting = [a for a in by_tree if a not in results]
     head = run.get("head_sha", "")
     if waiting:
@@ -799,6 +897,9 @@ def decide_ci(run, pr_number, added, states, test_check="qa-test-run", trees=Non
     else:
         conclusion = "success"
         title = f"QA test run: all {len(added)} new spec(s) ran and passed"
+        if unselected:
+            title = (f"QA test run: {len(added) - unselected} new spec(s) ran and passed, "
+                     f"{unselected} not run (no PR run selects their label)")
     summary = "New specs this PR adds, checked against the Ginkgo report(s):\n\n" + "\n".join(lines)
     return {
         "check": {"name": test_check, "head_sha": head, "conclusion": conclusion,
@@ -968,7 +1069,8 @@ def ask_person(test_check, head, pr_number, title, detail):
             "request_qa_review": False, "pr_number": pr_number}
 
 
-def collect_ci(event, repo, token, test_check="qa-test-run", trees=None, workflows=None, base_bound=()):
+def collect_ci(event, repo, token, test_check="qa-test-run", trees=None, workflows=None, base_bound=(),
+               bots=None, unselected=None):
     """Fetch the diff and the Ginkgo report(s) for a finished e2e run, then decide."""
     trees = trees or {REPORT_ARTIFACT: ""}
     if "check_run" in event:
@@ -1039,9 +1141,11 @@ def collect_ci(event, repo, token, test_check="qa-test-run", trees=None, workflo
             layers.append(({}, {}, {}, parse_time(artifact.get("created_at"))))
             for path in sorted(glob.glob(os.path.join(tmp, str(n), "**", "*.json"), recursive=True)):
                 with open(path, encoding="utf-8") as fh:
-                    report_specs(json.load(fh), *layers[-1][:3])
+                    report_specs(json.load(fh), *layers[-1][:3],
+                                 (unselected or {}).get(artifact_tree(artifact["name"], trees)))
     states = latest_states(layers, added)
-    return graded_against(decide_ci(run, pr_number, added, states, test_check, trees, reported, known))
+    copied = copied_specs(pr, repo, token, bots, added, head) if UNSELECTED in states.values() else set()
+    return graded_against(decide_ci(run, pr_number, added, states, test_check, trees, reported, known, copied))
 
 
 def team_member(login, teams, org_token):
@@ -1407,7 +1511,9 @@ def main():
         decision = collect_ci(event, repo, token, test_check,
                               parse_trees(os.environ.get("INPUT_REPORT_TREES", DEFAULT_TREES)),
                               parse_workflows(os.environ.get("INPUT_E2E_WORKFLOWS", "")),
-                              parse_workflows(os.environ.get("INPUT_BASE_BOUND_WORKFLOWS", "")))
+                              parse_workflows(os.environ.get("INPUT_BASE_BOUND_WORKFLOWS", "")),
+                              parse_bots(os.environ.get("INPUT_BOT_PRS", DEFAULT_BOTS)),
+                              parse_unselected(os.environ.get("INPUT_UNSELECTED_LABELS", "")))
     elif mode == "bot":
         decision = decide_pull_request(event, repo, token,
                                        parse_bots(os.environ.get("INPUT_BOT_PRS", DEFAULT_BOTS)),

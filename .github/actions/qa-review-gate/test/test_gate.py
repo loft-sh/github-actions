@@ -1485,7 +1485,8 @@ def test_ci_unreadable_report_asks_a_person(monkeypatch):
 FLOWS = "E2E flows"
 
 
-def history(monkeypatch, runs, artifacts, reports, lines=2, by_branch=(), workflows=frozenset({"E2E", FLOWS}), base_bound=()):
+def history(monkeypatch, runs, artifacts, reports, lines=2, by_branch=(), workflows=frozenset({"E2E", FLOWS}), base_bound=(),
+            pr=None, unselected=None, source=None, files=None):
     """collect_ci over `runs` beside the finishing run 7; artifacts {run id: [artifact]},
     reports {artifact id: [(line, state, attempts)] or a whole report}."""
     patch = "@@ -1,0 +1,%d @@" % lines + "".join(f'\n+\tIt("s{n}", func() {{' for n in range(1, lines + 1))
@@ -1501,7 +1502,19 @@ def history(monkeypatch, runs, artifacts, reports, lines=2, by_branch=(), workfl
             return {"workflow_runs": list(by_branch if "branch=" in args[0] else runs)}
         if args[0].endswith("/artifacts"):
             return {"artifacts": artifacts.get(int(args[0].split("/")[-2]), [])}
-        return base(args, token, payload)
+        if "/pulls/4" in args[0] or "/contents/" in args[0]:  # the source PR of a backport, and both file versions
+            if source is None:
+                raise gate.GateError("gh api failed: 404")
+            if args[0] == "repos/o/r/pulls/4":
+                return {"head": {"sha": OTHER}}
+            if "/files?" in args[0]:
+                return [[{"filename": "e2e/a.go", "patch": source}]]
+            mine = args[0] == f"repos/o/r/contents/e2e/a.go?ref={HEAD}"
+            assert mine or args[0] == f"repos/o/r/contents/e2e/a.go?ref={OTHER}"
+            text = (files or {}).get("head" if mine else "source") or "\n".join(
+                line[1:] for line in (patch if mine else source).splitlines() if line.startswith("+"))
+            return {"encoding": "base64", "content": base64.b64encode(text.encode()).decode()}
+        return {**base(args, token, payload), **(pr or {})}
 
     def download(repo, artifact, dest, token):
         os.makedirs(dest)
@@ -1515,7 +1528,8 @@ def history(monkeypatch, runs, artifacts, reports, lines=2, by_branch=(), workfl
     monkeypatch.setattr(gate, "gh_api", api)
     monkeypatch.setattr(gate, "download_report", download)
     run = {**ci_run(), "name": "E2E", "workflow_id": 70, "event": "workflow_dispatch", "display_title": "E2E"}
-    return gate.collect_ci({"workflow_run": run}, "o/r", "tok", workflows=workflows, base_bound=base_bound)["check"]
+    return gate.collect_ci({"workflow_run": run}, "o/r", "tok", workflows=workflows, base_bound=base_bound,
+                           bots=gate.parse_bots(gate.DEFAULT_BOTS), unselected=unselected)["check"]
 
 
 def older(**fields):
@@ -1557,6 +1571,100 @@ def test_ci_an_older_producer_artifact_name_is_not_read(monkeypatch):
 def test_ci_a_spec_no_run_attempted_fails_as_skipped(monkeypatch):
     check = history(monkeypatch, [], {7: [art(2)]}, {2: [(1, "passed", 1), (2, "skipped", 0)]})
     assert check["conclusion"] == "failure" and "e2e/a.go:2 s2 (skipped)" in check["summary"]
+
+
+def non_default_report(state="skipped", attempts=0):
+    """Spec 1 passed; spec 2 is in a `non-default` container."""
+    def spec(line, state, attempts, labels):
+        return {"LeafNodeType": "It", "State": state, "NumAttempts": attempts, "ContainerHierarchyLabels": labels,
+                "LeafNodeLabels": [], "LeafNodeLocation": {"FileName": "/w/e2e/a.go", "LineNumber": line}}
+    return [{"SpecReports": [spec(1, "passed", 1, [["pr"]]), spec(2, state, attempts, [None, ["feature: x"], ["non-default"]])]}]
+
+
+BACKPORT = {"user": {"login": "loft-bot"}, "head": {"sha": HEAD, "ref": "backport/release-1.0/pr-4"}}
+EXCLUDED = {"ginkgo-report": "non-default"}  # the caller says no PR run of this tree selects the label
+COPIED = '@@ -1,0 +1,2 @@\n+\tIt("s1", func() {\n+\tIt("s2", func() {'  # the source PR added both specs
+
+
+def test_ci_a_backport_passes_a_copied_spec_whose_label_no_pr_run_selects(monkeypatch):
+    check = history(monkeypatch, [], {7: [art(2)]}, {2: non_default_report()}, pr=BACKPORT, unselected=EXCLUDED,
+                    source=COPIED)
+    assert check["conclusion"] == "success", check["summary"]
+    assert check["title"] == "QA test run: 1 new spec(s) ran and passed, 1 not run (no PR run selects their label)"
+    assert "- not run, no PR run selects its label: e2e/a.go:2 s2" in check["summary"]
+
+
+def test_ci_a_backport_branch_that_repeats_its_source_pr_still_names_it(monkeypatch):
+    """loft-enterprise#9720: the bot's branch was backport/release-5.0/pr-9330_pr-9330_pr-9330."""
+    repeated = {**BACKPORT, "head": {"sha": HEAD, "ref": "backport/release-1.0/pr-4_pr-4_pr-4"}}
+    check = history(monkeypatch, [], {7: [art(2)]}, {2: non_default_report()}, pr=repeated, unselected=EXCLUDED,
+                    source=COPIED)
+    assert check["conclusion"] == "success", check["summary"]
+
+
+def go_file(*contexts):
+    """A Go test file: one Context per (name, [spec texts])."""
+    return "\n".join(f'\tContext("{name}", func() {{\n' + "".join(f'\t\tIt("{text}", func() {{}})\n' for text in texts) + "\t})"
+                     for name, texts in contexts)
+
+
+def test_copied_specs_needs_the_same_enclosing_containers_and_no_extra_copy(monkeypatch):
+    """A conflict fix can drop the copied It("works") and add another It("works") under a new
+    Context: file and text match, the spec does not."""
+    def copied(head, source):
+        def api(args, token, payload=None):
+            if args[0] == "repos/o/r/pulls/4":
+                return {"head": {"sha": OTHER}}
+            if "/files?" in args[0]:
+                lines = source.splitlines()
+                return [[{"filename": "e2e/a.go", "patch": f"@@ -0,0 +1,{len(lines)} @@\n" + "\n".join("+" + l for l in lines)}]]
+            text = head if args[0].endswith(HEAD) else source
+            return {"encoding": "base64", "content": base64.b64encode(text.encode()).decode()}
+        monkeypatch.setattr(gate, "gh_api", api)
+        added = [{"path": "e2e/a.go", "line": n, "text": t} for n, (_, t) in gate.spec_chains(head).items()]
+        return gate.copied_specs(BACKPORT, "o/r", "tok", gate.parse_bots(gate.DEFAULT_BOTS), added, HEAD)
+    ecr = go_file(("ECR", ["works"]))
+    assert copied(ecr, ecr) == {("e2e/a.go", 2)}
+    assert copied(go_file(("registry mirror", ["works"])), ecr) == set()  # same text, another Context
+    assert copied(go_file(("ECR", ["works", "works"])), ecr) == set()  # a copy and a new spec look the same
+    both = go_file(("ECR", ["works"]), ("registry mirror", ["works"]))
+    assert copied(both, ecr) == {("e2e/a.go", 2)}  # only the one under the source PR's Context
+    assert copied(both, both) == {("e2e/a.go", 2), ("e2e/a.go", 5)}
+    # gofmt leaves a Context title on the next line: the container is not known, so nothing is excused.
+    def split(name):
+        return f'var _ = Describe("registry", func() {{\n\tContext(\n\t\t"{name}",\n\t\tfunc() {{\n\t\t\tIt("works", func() {{}})\n\t\t}},\n\t)\n}})'
+    assert gate.spec_chains(split("ECR")) == {5: (None, "works")}
+    assert copied(split("registry mirror"), split("ECR")) == set()
+    assert copied(split("ECR"), split("ECR")) == set()
+
+
+def test_spec_chains_reads_the_enclosing_containers_from_the_indentation():
+    source = 'var _ = Describe("top",\n\tlabels.X,\n\tfunc() {\n\t\tContext("a", func() {\n\t\t\tIt("one", func() {\n\t\t\t})\n\t\t})\n\t\tIt("two", func() {})\n\t})'
+    assert gate.spec_chains(source) == {5: (("top", "a"), "one"), 8: (("top",), "two")}
+
+
+def test_ci_a_spec_with_an_unselected_label_fails_when_it_is_not_a_copy_the_caller_excluded(monkeypatch):
+    def check(report=None, **fields):
+        return history(monkeypatch, [], {7: [art(2)]}, {2: report or non_default_report()},
+                       **{"pr": BACKPORT, "unselected": EXCLUDED, "source": COPIED, **fields})
+    unselected = "e2e/a.go:2 s2 (skipped, no PR run selects its label)"
+    # The caller did not exclude the label for this tree: the next /test-e2e can select the spec.
+    assert "e2e/a.go:2 s2 (skipped)" in check(unselected=None)["summary"]
+    assert "e2e/a.go:2 s2 (skipped)" in check(unselected={"oss-ginkgo-report": "non-default"})["summary"]
+    # A person opened it, or the branch names no source PR.
+    assert unselected in check(pr={"user": {"login": "someone"}, "head": BACKPORT["head"]})["summary"]
+    assert unselected in check(pr={**BACKPORT, "head": {"sha": HEAD, "ref": "backport/fix"}})["summary"]
+    assert unselected in check(pr={**BACKPORT, "head": {"sha": HEAD, "ref": "backport/release-1.0/pr-4_pr-8"}})["summary"]
+    # The source PR did not add this spec (written while resolving conflicts), cannot be read,
+    # or has a diff the gate cannot parse (a computed Entry): the PR is graded with no pass.
+    assert unselected in check(source='@@ -1,0 +1,1 @@\n+\tIt("s1", func() {')["summary"]
+    assert unselected in check(source=None)["summary"]
+    assert unselected in check(source=COPIED + "\n+\tEntry(name, 1),")["summary"]
+    # The spec ran and failed, or a filter skipped it and it has no such label.
+    assert "e2e/a.go:2 s2 (failed)" in check(non_default_report("failed", 1))["summary"]
+    assert "e2e/a.go:2 s2 (skipped)" in check([(1, "passed", 1), (2, "skipped", 0)])["summary"]
+    assert all(c["conclusion"] == "failure" for c in (check(unselected=None), check(source=None),
+                                                      check(non_default_report("failed", 1))))
 
 
 def test_ci_a_rerun_of_one_run_id_is_ordered_by_upload_time(monkeypatch):
@@ -1678,6 +1786,30 @@ def test_ci_second_tree_completes_the_gate_from_the_recorded_result():
     assert decision["check"]["conclusion"] == "success"
     assert "all 2 new spec(s) ran and passed" in decision["check"]["title"]
     assert decision["check"]["external_id"] == "qa-review-gate:trees:ginkgo-report=success;oss-ginkgo-report=success"
+
+
+def test_ci_a_spec_excused_in_one_tree_stays_counted_when_the_other_tree_reports(monkeypatch):
+    """The first run saves the count with the tree's result; the run that completes the check
+    reads it back, so its title does not say every spec ran."""
+    pro = spec(10, "pro")
+    skipped = {**leaf(10, "skipped"), "NumAttempts": 0, "ContainerHierarchyLabels": [["non-default"]]}
+    idle = {}
+    gate.report_specs([{"SpecReports": [skipped]}], {}, idle, {}, "non-default")
+    states = gate.latest_states([({}, idle, {}, None)], [pro])
+    first = gate.decide_ci(run(), 1, two_tree_specs(), states, trees=PRO_TREES, reported=["ginkgo-report"],
+                           known={}, copied={(pro["path"], 10)})["check"]
+    assert first["external_id"] == "qa-review-gate:trees:ginkgo-report=success:1"
+    saved = {"id": 1, "app": {"slug": "github-actions"}, "external_id": first["external_id"]}
+    monkeypatch.setattr(gate, "gh_api", lambda args, token, payload=None: {"check_runs": [saved]})
+    known = gate.tree_results("o/r", HEAD, "qa-test-run", "tok")
+    assert known == {"ginkgo-report": "success:1"}
+    states = gate.report_specs([{"SpecReports": [leaf(5, "passed", file=RUNNER + OSS)]}])
+    second = gate.decide_ci(run(), 1, two_tree_specs(), states, trees=PRO_TREES, reported=["oss-ginkgo-report"],
+                            known=known)["check"]
+    assert second["conclusion"] == "success"
+    assert second["title"] == "QA test run: 1 new spec(s) ran and passed, 1 not run (no PR run selects their label)"
+    assert "- ginkgo-report: success in an earlier run, 1 spec(s) not run there (no PR run selects their label)" in second["summary"]
+    assert second["external_id"] == "qa-review-gate:trees:ginkgo-report=success:1;oss-ginkgo-report=success"
 
 
 def test_ci_a_failed_tree_fails_the_gate_once_both_reported():
