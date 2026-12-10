@@ -12,6 +12,7 @@ nightly="${FLAKE_AUTOPILOT_NIGHTLY_WORKFLOW-E2E Ginkgo nightly tests}"
 nightly_file="${FLAKE_AUTOPILOT_NIGHTLY_WORKFLOW_FILE-e2e-ginkgo-nightly.yaml}"
 default_branch="${DEFAULT_BRANCH:-main}"
 release_branches="${FLAKE_AUTOPILOT_RELEASE_BRANCHES:-release-5.0}"
+release_branch_format="${FLAKE_AUTOPILOT_RELEASE_BRANCH_FORMAT:-release-X.Y}"
 artifact_name="${FLAKE_AUTOPILOT_REPORT_ARTIFACT-ginkgo-report}"
 report_file="report.json"
 
@@ -20,18 +21,22 @@ fail() {
   exit 1
 }
 
-# release-X.Y for that branch or for a version tag vX.Y.Z of it, such as v5.0.0-rc.7; nothing for any other ref.
+# The release branch, in the repository's format, for that branch or for a version tag vX.Y.Z of it; nothing for any other ref.
 release_branch_of() {
-  if [[ "$1" =~ ^release-[0-9]+\.[0-9]+$ ]]; then
+  local pattern="${release_branch_format//./\\.}"
+  pattern="${pattern//X/([0-9]+)}"
+  pattern="${pattern//Y/([0-9]+)}"
+  if [[ "$1" =~ ^${pattern}$ ]]; then
     echo "$1"
   elif [[ "$1" =~ ^v([0-9]+)\.([0-9]+)\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
-    echo "release-${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+    local branch="${release_branch_format/X/${BASH_REMATCH[1]}}"
+    echo "${branch/Y/${BASH_REMATCH[2]}}"
   fi
 }
 
 if [[ -z "$run_id" ]]; then
   [[ -n "$ref" ]] || fail "RUN_ID or REF is required"
-  [[ -n "$(release_branch_of "$ref")" ]] || fail "REF must be a release branch or a version tag, such as release-5.0 or v5.0.0-rc.7, got '$ref'"
+  [[ -n "$(release_branch_of "$ref")" ]] || fail "REF must be a release branch in the form $release_branch_format or a version tag such as v5.0.0-rc.7, got '$ref'"
   newest="$(gh api "repos/$repo/actions/workflows/$nightly_file/runs?branch=$ref&status=completed&per_page=1" | jq -r '.workflow_runs[0] // empty | "\(.id) \(.conclusion)"')" ||
     fail "could not list the nightly runs on '$ref' in $repo"
   [[ -n "$newest" ]] || fail "no finished nightly run on '$ref'"

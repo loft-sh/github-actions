@@ -66,6 +66,11 @@ on:
         required: false
         default: "e2e/"
         type: string
+      release-branch-format:
+        description: "How the repository names a release branch, with X and Y for the version: release-X.Y, or vX.Y in vcluster-pro"
+        required: false
+        default: "release-X.Y"
+        type: string
       path-map:
         description: "Comma-separated from=to prefix pairs that turn a path the report prints into the path the tree has, for example vendor/github.com/loft-sh/vcluster/=staging/github.com/loft-sh/vcluster/"
         required: false
@@ -142,6 +147,7 @@ env:
   FLAKE_AUTOPILOT_LINT: ${{ inputs.lint }}
   FLAKE_AUTOPILOT_TEST_ROOTS: ${{ inputs.test-roots }}
   FLAKE_AUTOPILOT_PATH_MAP: ${{ inputs.path-map }}
+  FLAKE_AUTOPILOT_RELEASE_BRANCH_FORMAT: ${{ inputs.release-branch-format }}
 
 concurrency:
   group: flake-autopilot-verify-${{ inputs.pr-number }}

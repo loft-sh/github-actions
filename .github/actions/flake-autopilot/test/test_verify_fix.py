@@ -66,7 +66,7 @@ class SettingsTest(unittest.TestCase):
                     "FLAKE_AUTOPILOT_REPORT_ARTIFACT": collect_nightly.REPORT_ARTIFACT, "FLAKE_AUTOPILOT_E2E_WORKFLOW": rerun_specs.WORKFLOW,
                     "FLAKE_AUTOPILOT_E2E_OPTIONAL_INPUTS": rerun_specs.OPTIONAL_INPUTS, "FLAKE_AUTOPILOT_IGNORED_LABELS": "",
                     "FLAKE_AUTOPILOT_IGNORED_LABEL_PREFIXES": "", "FLAKE_AUTOPILOT_LINT": "hack/flake-lint.sh",
-                    "FLAKE_AUTOPILOT_TEST_ROOTS": "e2e/", "FLAKE_AUTOPILOT_PATH_MAP": ""}
+                    "FLAKE_AUTOPILOT_TEST_ROOTS": "e2e/", "FLAKE_AUTOPILOT_PATH_MAP": "", "FLAKE_AUTOPILOT_RELEASE_BRANCH_FORMAT": "release-X.Y"}
         for name in ("flake-autopilot.yaml", "flake-autopilot-verify.yaml"):
             with open(os.path.join(WORKFLOWS, name)) as f:
                 text = f.read()
