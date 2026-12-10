@@ -899,7 +899,7 @@ def test_main_sweep_mode_with_a_pr_number_grades_that_pr(tmp_path, monkeypatch, 
     assert "#12" in capsys.readouterr().out
 
 
-def declined_backport(monkeypatch, files, sender="roehrijn", reviews=(), pr=None):
+def declined_backport(monkeypatch, files, sender="roehrijn", reviews=(), pr=None, backports_pass=False, action="synchronize"):
     """The decision for a later head of a bot backport that does not take the bot pass."""
     pr = {**(pr or backport_pr()), "base": {"sha": BASE, "ref": "release-5.0"}}
     def api(args, token, payload=None):
@@ -910,8 +910,8 @@ def declined_backport(monkeypatch, files, sender="roehrijn", reviews=(), pr=None
         return files_api(files)(args, token, payload)
     monkeypatch.setattr(gate, "gh_api", api)
     monkeypatch.setattr(gate, "pr_diff", lambda *a: "")
-    return gate.decide_pull_request(backport_event(pr, sender=sender, action="synchronize"), "o/r", "tok", BOTS,
-                                    QA_PATHS, "qa-review", passed_before=lambda sha: False)
+    return gate.decide_pull_request(backport_event(pr, sender=sender, action=action), "o/r", "tok", BOTS,
+                                    QA_PATHS, "qa-review", passed_before=lambda sha: False, backports_pass=backports_pass)
 
 
 def review_by(login, state, commit=HEAD):
@@ -962,6 +962,104 @@ def test_the_approver_bots_approval_passes_only_a_backport(monkeypatch):
     pr = backport_pr(login="vcluster-qa-bot[bot]", ref="flake-fixer/x")
     decision = declined_backport(monkeypatch, ["e2e/suite_test.go"], "roehrijn", [review_by("vcluster-bot-approver", "APPROVED")], pr)
     assert next(c for c in decision["checks"] if c["name"] == "qa-review")["conclusion"] == "action_required"
+
+
+@pytest.mark.parametrize("files", [["e2e/suite_test.go"], ["pkg/apiserver/registry/management/team/rest_test.go"]])
+def test_a_persons_push_on_a_backport_passes_qa_review_and_grades_the_test_run_as_before(monkeypatch, files):
+    # loft-enterprise#9961 and #9996: a conflict fix on a backport the panel reviewed on main.
+    before = declined_backport(monkeypatch, files)
+    decision = declined_backport(monkeypatch, files, backports_pass=True)
+    review = decision["checks"][0]
+    assert (review["name"], review["conclusion"], review["head_sha"], review["external_id"]) == \
+        ("qa-review", "success", HEAD, gate.BACKPORT_EXTERNAL_ID)
+    assert review["title"] == "QA review: loft-bot backport, reviewed on the source PR"
+    assert decision["checks"][1:] == [c for c in before["checks"] if c["name"] == "qa-test-run"]
+    assert decision["request_qa_review"] is False and decision["pr_number"] == 9444
+
+
+@pytest.mark.parametrize("pr, backports_pass", [
+    (backport_pr(login="roehrijn"), True),  # a person's PR on a backport/ branch
+    (backport_pr(login="vcluster-qa-bot[bot]", ref="flake-fixer/x"), True),
+    (backport_pr(), False),  # a caller that did not turn the input on (vcluster-pro)
+])
+def test_the_backport_pass_needs_a_loft_bot_backport_and_the_input(monkeypatch, pr, backports_pass):
+    before = declined_backport(monkeypatch, ["e2e/suite_test.go"], pr=pr)
+    assert declined_backport(monkeypatch, ["e2e/suite_test.go"], pr=pr, backports_pass=backports_pass) == before
+    assert before["checks"][0]["external_id"] != gate.BACKPORT_EXTERNAL_ID
+
+
+@pytest.mark.parametrize("newest", [
+    {"external_id": "qa-review-gate:verdict^release-5.0", "conclusion": "failure"},
+    {"external_id": gate.HUMAN_EXTERNAL_ID, "conclusion": "action_required"},
+])
+def test_a_rerun_on_a_backport_head_already_decided_writes_no_backport_pass(monkeypatch, newest):
+    pr = {**backport_pr(), "base": {"sha": BASE, "ref": "release-5.0"}}
+    run = {"app": {"slug": "github-actions"}, "id": 5, "status": "completed", **newest}
+    def api(args, token, payload=None):
+        if args[0] == "repos/o/r/pulls/9444":
+            return pr
+        if args[0].startswith("repos/o/r/pulls/9444/reviews"):
+            return [[]]
+        if "check-runs?" in args[0]:
+            return {"check_runs": [run]}
+        return {"files": [{"filename": "e2e/suite_test.go"}]}
+    monkeypatch.setattr(gate, "gh_api", api)
+    decision = gate.decide_pull_request(backport_event(pr, sender="roehrijn", action="synchronize"), "o/r", "tok",
+                                        BOTS, QA_PATHS, "qa-review", backports_pass=True)
+    assert decision == {"skip": "the panel's verdict, a request for a person or an override owns both checks"}
+
+
+def test_a_carried_override_on_a_backport_stays_an_override(monkeypatch):
+    carried = {"checks": [{"name": n, "head_sha": HEAD, "conclusion": "success", "external_id": gate.OVERRIDE_EXTERNAL_ID,
+                           "title": "QA review: overridden by @sowmyav27", "summary": "s"} for n in ("qa-review", "qa-test-run")],
+               "request_qa_review": False, "pr_number": 9444}
+    monkeypatch.setattr(gate, "carry_override", lambda *a, **k: carried)
+    assert declined_backport(monkeypatch, ["pkg/a_test.go"], backports_pass=True) == carried
+
+
+@pytest.mark.parametrize("action", ["edited", "reopened"])
+def test_an_edit_of_a_backport_does_not_write_the_backport_pass(monkeypatch, action):
+    pr = {**backport_pr(), "base": {"sha": BASE, "ref": "release-5.0"}}
+    monkeypatch.setattr(gate, "gh_api", lambda args, token, payload=None: pr)
+    monkeypatch.setattr(gate, "decide_scope", lambda *a, **k: {"skip": "scope"})
+    assert gate.decide_pull_request(backport_event(pr, sender="roehrijn", action=action), "o/r", "tok", BOTS,
+                                    QA_PATHS, "qa-review", backports_pass=True) == {"skip": "scope"}
+
+
+def test_a_scope_regrade_keeps_the_backport_pass():
+    run = {"id": 5, "external_id": gate.BACKPORT_EXTERNAL_ID}
+    assert gate.scope_may_write([run], "release-5.0") is False
+
+
+BACKPORT_RUN = {"app": {"slug": "github-actions"}, "id": 5, "status": "completed", "conclusion": "success",
+                "external_id": gate.BACKPORT_EXTERNAL_ID}
+
+
+@pytest.mark.parametrize("verdict", ["pass", "needs_human", "not_run"])
+def test_a_panel_verdict_other_than_block_keeps_the_backport_pass(monkeypatch, verdict):
+    monkeypatch.setattr(gate, "gh_api", review_api(check_runs=[BACKPORT_RUN], files=[]))
+    decision = gate.collect_review(review_event(body=marker(verdict)), "o/r", "tok", "loft-bot", "qa-review")
+    assert decision == {"skip": "a person's push on a bot backport passed qa-review; only a panel `block` replaces it"}
+
+
+def test_a_panel_block_replaces_the_backport_pass(monkeypatch):
+    api = review_api(files=[])
+    monkeypatch.setattr(gate, "gh_api", lambda args, token, payload=None: {"check_runs": [BACKPORT_RUN]}
+                        if "check_name=qa-review&" in args[0] else api(args, token, payload))
+    decision = gate.collect_review(review_event(body=marker("block")), "o/r", "tok", "loft-bot", "qa-review")
+    assert decision["checks"][0]["conclusion"] == "failure"
+
+
+def test_the_backport_pass_says_an_approval_is_still_needed(monkeypatch):
+    api = review_api()
+    monkeypatch.setattr(gate, "gh_api", api)
+    monkeypatch.setattr(gate, "mirror_status", lambda *a, **k: None)
+    check = gate.backport_pass({}, backport_pr(), "qa-review")["checks"][0]
+    gate.apply({"checks": [check], "request_qa_review": False, "pr_number": 9444, "base_ref": "release-5.0"},
+               "o/r", "tok", "", "https://run")
+    (_, payload), = [w for w in api.writes if w[0] == "repos/o/r/check-runs"]
+    assert payload["external_id"] == gate.BACKPORT_EXTERNAL_ID
+    assert "The PR still needs an approving review from a teammate." in payload["output"]["summary"]
 
 
 @pytest.mark.parametrize("sender", ["roehrijn", "loft-bot"])

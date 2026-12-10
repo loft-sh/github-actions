@@ -45,6 +45,10 @@ inputs:
     description: 'Comma-separated login:branch-prefix pairs whose PRs pass both check-runs on every head the bot itself pushed.'
     required: false
     default: 'loft-bot:backport/,vcluster-qa-bot[bot]:flake-fixer/'
+  backport-pass:
+    description: 'true: a head a person pushed to a backport/ PR of bot-prs passes qa-review (not the bot pass, so auto-approve skips it). qa-test-run is graded as before. A panel block still fails qa-review.'
+    required: false
+    default: 'false'
   qa-paths:
     description: 'Comma-separated glob patterns of the QA-owned paths the review panel runs on. A PR that touches none of them passes both check-runs as out of scope.'
     required: false
@@ -111,6 +115,7 @@ runs:
         INPUT_OVERRIDE_TEAMS: ${{ inputs.override-teams }}
         INPUT_ORG_TOKEN: ${{ inputs.org-token }}
         INPUT_BOT_PRS: ${{ inputs.bot-prs }}
+        INPUT_BACKPORT_PASS: ${{ inputs.backport-pass }}
         INPUT_QA_TEAM: ${{ inputs.qa-team }}
         INPUT_QA_PATHS: ${{ inputs.qa-paths }}
         INPUT_PARKED_PATHS: ${{ inputs.parked-paths }}
