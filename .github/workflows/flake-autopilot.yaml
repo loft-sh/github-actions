@@ -628,7 +628,7 @@ jobs:
   ticket-answer:
     name: Answer on the ticket
     needs: [select, ticket-verdict, fix]
-    if: ${{ !cancelled() && needs.ticket-verdict.result == 'success' }}
+    if: ${{ !cancelled() && needs.select.result == 'success' && needs.select.outputs.ticket-found == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

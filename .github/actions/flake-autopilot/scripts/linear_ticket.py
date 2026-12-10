@@ -352,6 +352,8 @@ def outcome(v, spec, tag, unread=False, again=""):
         return f"I could not tell which test this ticket is about. {len(matches)} tests match:", listed, [], f"{why} {SPEC_LINE.format(again=again)}".strip()
     if verdict == "not-found":
         return "I could not match this ticket to a test in the nightly reports.", [], [], SPEC_LINE.format(again=again)
+    if verdict == "failed-run":
+        return "The run failed before I could decide. Needs a person, see the run.", [], [], ""
     if verdict == "not-covered":
         return "This ticket is about another repository's test. I only cover the nightly of the repository I run in.", [], [], ""
     return f"{verdict}: {v.get('reason', '')}.", [], [], ""
@@ -375,7 +377,7 @@ def answer(v, who, run_url, repo, answers=None, in_progress=False):
         state = "In Review"
     if state and stays(current, state):
         state = None
-    back = bool(in_progress) and verdict == "active" and not pending and current.get("type") in NOT_STARTED
+    back = bool(in_progress) and verdict in ("active", "failed-run") and not pending and current.get("type") in NOT_STARTED
     if back:
         state = current["name"]
     if fixer_answered:
@@ -464,6 +466,15 @@ def write_summary(path, result):
         f.write("\n".join(lines) + "\n")
 
 
+def failed_run(ticket_path):
+    """The verdict when the run failed before writing one: the ticket hears of it and goes back to where it was."""
+    data = {}
+    if ticket_path and os.path.isfile(ticket_path):
+        with open(ticket_path) as f:
+            data = json.load(f)
+    return {"verdict": "failed-run", "reason": "the run failed before a verdict", "ticket": data.get("ticket") or {}, "spec": data.get("spec") or {}, "evidence": None}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", default="loft-sh/loft-enterprise")
@@ -513,8 +524,11 @@ def main():
         return
     if not args.verdict:
         ap.error("one of --verdict, --merged-pr and --start is required")
-    with open(args.verdict) as f:
-        v = json.load(f)
+    if os.path.isfile(args.verdict):
+        with open(args.verdict) as f:
+            v = json.load(f)
+    else:
+        v = failed_run(args.ticket)
     ticket = v.get("ticket") or {}
     answers = None
     if args.groups and args.answers_dir and os.path.isfile(args.groups):
