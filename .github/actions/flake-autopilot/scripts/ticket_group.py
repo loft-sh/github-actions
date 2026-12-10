@@ -13,7 +13,7 @@ import subprocess
 import sys
 import urllib.parse
 
-from collect_nightly import failure_entry, FAIL_STATES, fetch_reports, fetch_run, gh_api, run_jobs, setting, write_output
+from collect_nightly import DOWNLOAD_ERRORS, download_platform_image, FAIL_STATES, failure_entry, fetch_reports, fetch_run, gh_api, platform_image_of, platform_image_read, run_jobs, setting, write_output
 from rerun_specs import optional_inputs
 from select_groups import BOT_LOGIN, fixer_pr, ginkgo_filter, group_label, history_marks, open_prs, own_words, pr_names_spec, select, spec_for_agent
 from verify_fix import pr_files
@@ -292,6 +292,21 @@ def quiet_group(*specs):
     return group
 
 
+NO_PLATFORM_IMAGE = "the nightly recorded no Platform build, so evidence runs on the default release would not test the same build"
+
+
+def platform_image_for(repo, run_id):
+    """The Platform image that nightly tested, so the reruns install the same build: the one read with its report,
+    else the sidecar alone; "" with a warning when it cannot be read, and the reruns take the default release."""
+    if platform_image_read(repo, run_id):
+        return platform_image_of(repo, run_id)
+    try:
+        return download_platform_image(repo, run_id)
+    except DOWNLOAD_ERRORS as e:
+        print(f"::warning::the Platform image of run {run_id} could not be read, the reruns install the default Platform release: {e}", file=sys.stderr)
+        return ""
+
+
 def active_nightly(repo, workflow, result, spec):
     """nightly.json as the run mode writes it, for the spec's last failing nightly and that one spec."""
     run_id = spec["last_failed"]["run_id"]
@@ -300,6 +315,7 @@ def active_nightly(repo, workflow, result, spec):
     run = fetch_run(repo, run_id)
     run["jobs"] = run_jobs(repo, run_id)
     parsed = fetch_reports(repo, [run])[0]
+    run["platform_image"] = platform_image_for(repo, run_id)
     name = spec["full_name"]
     if parsed and name in parsed["specs"]:
         run.update(report_found=True, suite_succeeded=parsed["suite_succeeded"], special_failure_reasons=parsed["special_failure_reasons"], counts=parsed["counts"])
@@ -324,7 +340,8 @@ def quiet_nightly(repo, workflow, result, head_sha):
     except (subprocess.CalledProcessError, ValueError) as e:
         print(f"::warning::jobs of run {newest['run_id']} could not be read, the evidence runs take the default runner: {e}", file=sys.stderr)
         jobs = []
-    run = {"run_id": None, "url": t.get("url"), "created_at": "", "head_sha": head_sha, "conclusion": None, "event": "ticket", "jobs": jobs, "report_found": False}
+    run = {"run_id": None, "url": t.get("url"), "created_at": "", "head_sha": head_sha, "conclusion": None, "event": "ticket", "jobs": jobs, "report_found": False,
+           "platform_image": platform_image_for(repo, newest["run_id"]) if newest else ""}
     return {"repo": repo, "workflow": workflow, "latest_run": run, "window": result["window"], "failures": [], "rerun_marker": t["id"].lower()}
 
 
@@ -342,6 +359,11 @@ def build(result, prs, root, repo, workflow, head_sha, fixes=None):
         groups.update(selected=picked["selected"], skipped=picked["skipped"], stop_reason=picked["stop_reason"])
         if picked["stop_reason"]:
             verdict["reason"] += f"; the pipeline stops there: {picked['stop_reason']}"
+    if nightly and "platform-image" in optional_inputs() and not nightly["latest_run"].get("platform_image"):
+        for g in groups["selected"]:
+            g["reruns"], g["rerun_reason"] = 0, NO_PLATFORM_IMAGE
+            if "repeat" in g:
+                g["repeat"] = 0
     if nightly:
         groups["run"] = nightly["latest_run"]
     return verdict, nightly, groups

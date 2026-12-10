@@ -275,6 +275,11 @@ def platform_image_of(repo, run_id):
     return _PLATFORM_IMAGES.get((repo, run_id), "")
 
 
+def platform_image_read(repo, run_id):
+    """Whether the run's report was downloaded here, so its Platform image, even an absent one, is already known."""
+    return (repo, run_id) in _PLATFORM_IMAGES
+
+
 def full_name(spec):
     """Joined like Ginkgo's Spec.Text(): a leading or trailing space in a text stays, the focus must match it."""
     return " ".join([*(spec.get("ContainerHierarchyTexts") or []), spec["LeafNodeText"]])
