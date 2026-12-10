@@ -23,7 +23,8 @@ fail() {
 
 # The release branch, in the repository's format, for that branch or for a version tag vX.Y.Z of it; nothing for any other ref.
 release_branch_of() {
-  local pattern="${release_branch_format//./\\.}"
+  local pattern
+  pattern="$(printf '%s' "$release_branch_format" | sed -E 's/[][\\.*+?^${}()|\/]/\\&/g')"
   pattern="${pattern//X/([0-9]+)}"
   pattern="${pattern//Y/([0-9]+)}"
   if [[ "$1" =~ ^${pattern}$ ]]; then
