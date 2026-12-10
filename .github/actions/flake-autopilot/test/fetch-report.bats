@@ -326,6 +326,7 @@ release_run() {
   run bash "$SCRIPT"
   [ "$status" -eq 1 ]
   [[ "$output" == *"ran on 'releaseX0.38Y', not 'main'"* ]]
+  RUN_JSON="$(release_run 'release(0.38)')"
   RUNS_JSON='{"workflow_runs":[{"id":39697400024,"conclusion":"failure"}]}'
   RUN_ID="" REF='release(0.38)' run bash "$SCRIPT"
   [ "$status" -eq 0 ]
