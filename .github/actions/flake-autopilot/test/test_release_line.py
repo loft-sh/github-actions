@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
@@ -77,6 +78,18 @@ class BackportsOfTest(unittest.TestCase):
                        ("backport/release-5.0/pr-9330_pr-9767_pr-9331", "x"), ("backport/release-5.0/pr-97670", "x"),
                        ("backport/release-5.0/pr-19767", "x"), ("renovate/release-5.0-gomod", "x"), ("spr-9767", "x"))
         self.assertEqual([p["number"] for p in backports_of(prs, 9767)], [0, 1, 2])
+
+    def test_the_release_part_of_a_branch_name_follows_the_repository_format(self):
+        """vcluster-pro names its lines vX.Y, so a hand-made `bp` branch with `v0.38` in it is the bot's naming, not a number."""
+        from release_line import release_part
+        with mock.patch.dict(os.environ, {"FLAKE_AUTOPILOT_RELEASE_BRANCH_FORMAT": "vX.Y"}):
+            self.assertIsNotNone(release_part().search("backport/v0.38/pr-9767"))
+            self.assertIsNone(release_part().search("backport/release-5.0/pr-9767"))
+            prs = self.prs(("bp-v0.38-9767", "x"), ("bp-9767", "x"))
+            self.assertEqual([p["number"] for p in backports_of(prs, 9767)], [1], "the v0.38 part is the line, not a number the bot wrote")
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("FLAKE_AUTOPILOT_RELEASE_BRANCH_FORMAT", None)
+            self.assertIsNotNone(release_part().search("backport/release-5.0/pr-9767"))
 
     def test_the_title_carries_the_number_when_the_branch_does_not(self):
         prs = self.prs(("cherry-pick-audit", "[release-5.0] fix(audit): redact (#9767)"), ("cherry-pick-other", "fix (#97671)"),

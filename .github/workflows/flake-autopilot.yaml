@@ -87,6 +87,11 @@ on:
         required: false
         default: ""
         type: string
+      release-branch-format:
+        description: "How the repository names a release branch, with X and Y for the version: release-X.Y, or vX.Y in vcluster-pro"
+        required: false
+        default: "release-X.Y"
+        type: string
       slack-channel:
         description: "Slack channel the nightly's alert lands in; the report is a reply in that thread"
         required: false
@@ -158,6 +163,7 @@ env:
   FLAKE_AUTOPILOT_LINT: ${{ inputs.lint }}
   FLAKE_AUTOPILOT_TEST_ROOTS: ${{ inputs.test-roots }}
   FLAKE_AUTOPILOT_PATH_MAP: ${{ inputs.path-map }}
+  FLAKE_AUTOPILOT_RELEASE_BRANCH_FORMAT: ${{ inputs.release-branch-format }}
 
 concurrency:
   group: flake-autopilot-${{ inputs.issue-id || inputs.run-id || inputs.ref || github.event.workflow_run.id }}
