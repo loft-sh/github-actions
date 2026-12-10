@@ -200,7 +200,7 @@ def main():
         with open(args.save, "w") as f:
             f.write(json.dumps(data, indent=2) if data else redact(result_text))
 
-    pr_number, pr_note = None, ""
+    pr_number, pr_note, accepted = None, "", True
     if data and data["pr_url"] and data["action_taken"] == "pr":
         m = pr_url_pattern(args.repo).match(data["pr_url"])
         if m:
@@ -212,6 +212,7 @@ def main():
                     pr_note = f"labelled `{args.label}`" if labelled else f"not the bot's open draft on a `{BOT_BRANCH_PREFIX}` branch, left alone"
                 except subprocess.CalledProcessError as e:  # the summary and the exit code still come from the answer
                     pr_note = f"label step failed: {(e.stderr or str(e)).strip()[:200]}"
+                accepted = labelled
                 requester = str((load_json(args.ticket).get("ticket") or {}).get("requester") or "")
                 if labelled and (args.input or requester):
                     try:
@@ -226,7 +227,7 @@ def main():
         with open(args.summary, "a") as f:
             f.write("\n".join(summary_lines(args.group_label, args.conclusion, args.reason or reason, data, pr_number, pr_note)) + "\n")
     if args.github_output:
-        write_output(args.github_output, "pr-number", str(pr_number or ""))
+        write_output(args.github_output, "pr-number", str(pr_number or "") if accepted else "")
 
     if args.conclusion != "success":
         print(f"agent step concluded {args.conclusion}: {args.reason}", file=sys.stderr)

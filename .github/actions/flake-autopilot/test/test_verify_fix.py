@@ -684,10 +684,11 @@ class SkipTest(unittest.TestCase):
         self.assertEqual(skip_reason(REPO, dict(PR, head_repo="someone/loft-enterprise")), "PR #42 comes from another repository")
         self.assertEqual(skip_reason(REPO, dict(PR, draft=False)), "PR #42 is already out of draft")
         self.assertEqual(skip_reason(REPO, dict(PR, branch="feature/x")), "PR #42 is not on a `flake-fixer/` branch")
+        self.assertEqual(skip_reason(REPO, dict(PR, author="anvesh-loft")), "PR #42 is by anvesh-loft, not the bot", "a person's PR on the bot's prefix is not verified")
 
 
 class VerifyMainTest(unittest.TestCase):
-    def main_with(self, runs, checks, round_no=1, pr=PR, files=("e2e/test_deletion.go",), lint_result=(True, ["flake-lint: clean"]), pr_later=None, runs_raise=None, label_filter="feature: containsAny deletion", checks_later=None, rerun=(), extra=(), runs_again=None, first_took=0):
+    def main_with(self, runs, checks, round_no=1, pr=PR, files=("e2e/test_deletion.go",), files_raise=None, lint_result=(True, ["flake-lint: clean"]), pr_later=None, runs_raise=None, label_filter="feature: containsAny deletion", checks_later=None, rerun=(), extra=(), runs_again=None, first_took=0):
         calls, d, clock = [], tempfile.mkdtemp(), [verify_fix.time.time()]
         prs = [pr, pr_later or pr]
         check_pages = [checks, checks if checks_later is None else checks_later]
@@ -716,7 +717,7 @@ class VerifyMainTest(unittest.TestCase):
         with mock.patch.object(sys, "argv", argv), mock.patch.object(verify_fix.time, "sleep", lambda s: None), \
                 mock.patch.object(verify_fix.time, "time", (lambda: clock[0]) if first_took else verify_fix.time.time), \
                 mock.patch.object(verify_fix, "pull_request", lambda repo, n: prs.pop(0)), \
-                mock.patch.object(verify_fix, "pr_files", lambda repo, n: list(files)), \
+                mock.patch.object(verify_fix, "pr_files", lambda repo, n: list(files) if files_raise is None else (_ for _ in ()).throw(files_raise)), \
                 mock.patch.object(verify_fix, "lint", lambda repo, n, script: lint_result), \
                 mock.patch.object(verify_fix, "feature_runs", feature_runs), \
                 mock.patch.object(verify_fix, "pr_checks", pr_checks), \
@@ -738,6 +739,13 @@ class VerifyMainTest(unittest.TestCase):
         code, calls, saved, _ = self.main_with([], [], pr=dict(PR, body="Opened by the flake fixer bot.\n\n## Spec\n\nx\n"))
         self.assertEqual((code, saved["verdict"], saved["reason"]), (1, "blocked", verify_fix.NO_SPEC))
         self.assertEqual([c[:2] for c in calls], [("pr", "edit"), ("pr", "comment")], "no feature run was dispatched")
+
+    def test_a_crash_before_the_dispatch_tells_the_pr_as_well(self):
+        """A brief GitHub error while reading the PR's files used to leave a silent draft: no status line, no comment."""
+        code, calls, saved, _ = self.main_with([], [], files_raise=RuntimeError("gh api failed: HTTP 502"))
+        self.assertEqual((code, saved["verdict"], saved["files"], saved["lint"]), ("RuntimeError", "blocked", [], []))
+        self.assertIn("the verification crashed: gh api failed: HTTP 502", saved["reason"])
+        self.assertEqual([c[:2] for c in calls], [("pr", "edit"), ("pr", "comment")], "the PR hears of it, nothing was dispatched")
 
     def test_a_crash_after_the_dispatch_tells_the_pr_and_still_fails_the_job(self):
         code, calls, saved, _ = self.main_with([], [], runs_raise=RuntimeError("gh api failed: password=hunter2"))
