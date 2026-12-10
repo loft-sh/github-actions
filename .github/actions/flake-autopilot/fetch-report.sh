@@ -38,7 +38,8 @@ release_branch_of() {
 if [[ -z "$run_id" ]]; then
   [[ -n "$ref" ]] || fail "RUN_ID or REF is required"
   [[ -n "$(release_branch_of "$ref")" ]] || fail "REF must be a release branch in the form $release_branch_format or a version tag such as v5.0.0-rc.7, got '$ref'"
-  newest="$(gh api "repos/$repo/actions/workflows/$nightly_file/runs?branch=$ref&status=completed&per_page=1" | jq -r '.workflow_runs[0] // empty | "\(.id) \(.conclusion)"')" ||
+  ref_query="$(jq -rn --arg r "$ref" '$r|@uri')"
+  newest="$(gh api "repos/$repo/actions/workflows/$nightly_file/runs?branch=$ref_query&status=completed&per_page=1" | jq -r '.workflow_runs[0] // empty | "\(.id) \(.conclusion)"')" ||
     fail "could not list the nightly runs on '$ref' in $repo"
   [[ -n "$newest" ]] || fail "no finished nightly run on '$ref'"
   run_id="${newest%% *}"
