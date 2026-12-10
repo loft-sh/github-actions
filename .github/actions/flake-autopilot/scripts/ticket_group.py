@@ -13,7 +13,7 @@ import subprocess
 import sys
 import urllib.parse
 
-from collect_nightly import DOWNLOAD_ERRORS, download_platform_image, FAIL_STATES, failure_entry, fetch_reports, fetch_run, gh_api, platform_image_of, run_jobs, setting, write_output
+from collect_nightly import DOWNLOAD_ERRORS, download_platform_image, FAIL_STATES, failure_entry, fetch_reports, fetch_run, gh_api, platform_image_of, platform_image_read, run_jobs, setting, write_output
 from rerun_specs import optional_inputs
 from select_groups import BOT_LOGIN, fixer_pr, ginkgo_filter, group_label, history_marks, open_prs, own_words, pr_names_spec, select, spec_for_agent
 from verify_fix import pr_files
@@ -292,12 +292,14 @@ def quiet_group(*specs):
     return group
 
 
+NO_PLATFORM_IMAGE = "the nightly recorded no Platform build, so evidence runs on the default release would not test the same build"
+
+
 def platform_image_for(repo, run_id):
     """The Platform image that nightly tested, so the reruns install the same build: the one read with its report,
     else the sidecar alone; "" with a warning when it cannot be read, and the reruns take the default release."""
-    found = platform_image_of(repo, run_id)
-    if found:
-        return found
+    if platform_image_read(repo, run_id):
+        return platform_image_of(repo, run_id)
     try:
         return download_platform_image(repo, run_id)
     except DOWNLOAD_ERRORS as e:
@@ -357,6 +359,11 @@ def build(result, prs, root, repo, workflow, head_sha, fixes=None):
         groups.update(selected=picked["selected"], skipped=picked["skipped"], stop_reason=picked["stop_reason"])
         if picked["stop_reason"]:
             verdict["reason"] += f"; the pipeline stops there: {picked['stop_reason']}"
+    if nightly and "platform-image" in optional_inputs() and not nightly["latest_run"].get("platform_image"):
+        for g in groups["selected"]:
+            g["reruns"], g["rerun_reason"] = 0, NO_PLATFORM_IMAGE
+            if "repeat" in g:
+                g["repeat"] = 0
     if nightly:
         groups["run"] = nightly["latest_run"]
     return verdict, nightly, groups
