@@ -478,7 +478,7 @@ class TextTest(unittest.TestCase):
         for state in ("after-run", "needs-backport", "backport-open", "in-run", ""):
             report = report_text("1", [{"label": "feature: db-connector", **group}], [{"label": "feature: db-connector", "result": plain}], "u", "", {}, repo=REPO, known=known,
                                  rel=FakeLine(states={"9601": {"state": state}} if state else {}))
-            self.assertIn("\n• *db-connector* → flaky test, no fix on main yet\n", report, state)
+            self.assertIn("\n• *db-connector* → *flaky test*, no fix on main yet\n", report, state)
             self.assertNotIn("No action needed.", report, "a flaky test nobody fixed is not done")
             self.assertNotIn("The next tag has it", report)
             self.assertNotIn("9601", report, "the older fix was matched by the spec's name, not by this failure; the run page has the lookup")
@@ -537,17 +537,17 @@ class TextTest(unittest.TestCase):
         text = report_text("43925321013", groups, answers, "https://x/run", "S0QA", {"ENGCP": "S0CP"}, repo=REPO, nightly_url=RUN, rel=rel).split("\n")
         self.assertEqual(text, [
             f"🤖 *Flake fixer report* · `v5.0.0-rc.7` <{RUN}|nightly run 43925321013>, triage only", "6 failed specs in 6 groups", "",
-            f"• *audit-iam* (4 specs) → fixed on main by {fix(9551)}, not in `release-5.0`. Needs a backport",
-            f"• *connected-cluster* → fixed on main by {fix(9382)}. Backport {fix(9543)} to `release-5.0` is open, not merged yet",
-            "• *audit-iam* → product bug, no issue filed. <!subteam^S0CP> should look. Details on the run page", "",
+            f"• *audit-iam* (4 specs) → *fixed on main by* {fix(9551)}, not in `release-5.0`. Needs a backport",
+            f"• *connected-cluster* → *fixed on main by* {fix(9382)}. Backport {fix(9543)} to `release-5.0` is open, not merged yet",
+            "• *audit-iam* → *product bug*, no issue filed. <!subteam^S0CP> should look. Details on the run page", "",
             "<https://x/run|Autopilot run> · cc <!subteam^S0QA>"],
             "a commit and a pull request that are the same fix share a line, a note on the run page does not split it, and a spec that needs a person keeps its own line")
         self.assertRegex(text[0], slack_thread.report_marker("43925321013"), "a run on main still finds this report by its heading")
         quiet = FakeLine(states={"9551": {"state": "after-run"}})
         done = report_text("1", groups[:1], [{**answers[0], "result": {**base, "fixed_by": "#9551"}}], "u", "", {}, repo=REPO, rel=quiet)
-        self.assertIn(f"• *audit-iam* → fixed by {fix(9551)}, which reached `release-5.0` after this run's commit. The next tag has it\n\nNo action needed.", done)
+        self.assertIn(f"• *audit-iam* → *fixed by* {fix(9551)}, which reached `release-5.0` after this run's commit. The next tag has it\n\nNo action needed.", done)
         rejected = {**answers[0], "result": {**base, "fixed_by": "#9551", "reason": "fix rejected: the council objected"}}
-        self.assertIn("\n• *audit-iam* → flaky test, no fix on main yet. A person should look. Details on the run page\n",
+        self.assertIn("\n• *audit-iam* → *flaky test*, no fix on main yet. A person should look. Details on the run page\n",
                       report_text("1", groups[:1], [rejected], "u", "", {}, repo=REPO, rel=quiet), "a rejected fix is no fix, and it needs a person")
         held = FakeLine(states={"9551": {"state": "in-run"}})
         two = [{**answers[0], "result": {**base, "fixed_by": "#9551"}}, {**answers[2], "result": {**base, "fixed_by": "#9551"}}]
@@ -557,17 +557,17 @@ class TextTest(unittest.TestCase):
         self.assertNotIn("No action needed.", text)
         ticket = {**base, "ticket_url": "https://linear.app/loft/issue/ENGCP-2200/x"}
         self.assertTrue(report_text("1", groups[:1], [{**answers[0], "result": ticket}], "u", "", {}, repo=REPO, rel=quiet).endswith(
-            "• *audit-iam* → already tracked in <https://linear.app/loft/issue/ENGCP-2200/x|ENGCP-2200>, nothing new filed\n\nNo action needed.\n"
+            "• *audit-iam* → *already tracked in* <https://linear.app/loft/issue/ENGCP-2200/x|ENGCP-2200>, nothing new filed\n\nNo action needed.\n"
             "<u|Autopilot run> · cc @qa-team"), "a spec an open ticket already tracks needs nothing from QA")
         known = {"specs": {"Audit A": {"flags": {"merged_fix": 9400}}, "Audit B": {"flags": {"open_issue": "ENGQA-9"}, "issues": [{"id": "ENGQA-9", "url": ""}]}}}
         lines = report_text("1", [groups[0], groups[2]], two, "u", "", {}, repo=REPO, known=known,
                             rel=FakeLine(states={"9551": {"state": "needs-backport"}, "9400": {"state": "needs-backport"}})).split("\n")
-        self.assertEqual(lines[1:6], ["2 failed specs in 2 groups", "", f"• *audit-iam* → fixed on main by {fix(9551)}, not in `release-5.0`. Needs a backport",
-                                      f"• *audit-iam* → fixed on main by {fix(9551)}, not in `release-5.0`. Needs a backport · ENGQA-9 is open", ""],
+        self.assertEqual(lines[1:6], ["2 failed specs in 2 groups", "", f"• *audit-iam* → *fixed on main by* {fix(9551)}, not in `release-5.0`. Needs a backport",
+                                      f"• *audit-iam* → *fixed on main by* {fix(9551)}, not in `release-5.0`. Needs a backport · ENGQA-9 is open", ""],
                          "an open ticket the lookup found stays on the line, so nobody files it again; the bot's older fix is on the run page")
         failed = {"specs": {"Audit A": {"flags": {"linear_failed": True}}, "Audit B": {"flags": {"linear_failed": True}}}}
         lines = report_text("1", [groups[0], groups[2]], two, "u", "", {}, repo=REPO, known=failed, rel=FakeLine(states={"9551": {"state": "needs-backport"}})).split("\n")
-        self.assertEqual(lines[3], f"• *audit-iam* (2 specs) → fixed on main by {fix(9551)}, not in `release-5.0`. Needs a backport · the ticket lookup failed, check Linear by hand")
+        self.assertEqual(lines[3], f"• *audit-iam* (2 specs) → *fixed on main by* {fix(9551)}, not in `release-5.0`. Needs a backport · the ticket lookup failed, check Linear by hand")
         both = {"specs": {"Audit A": {"flags": {"merged_fix": 9400, "linear_failed": True}}}}
         lines = report_text("1", groups[:1], two[:1], "u", "", {}, repo=REPO, known=both, rel=FakeLine(states={"9551": {"state": "needs-backport"}})).split("\n")
         self.assertTrue(lines[3].endswith(" · the ticket lookup failed, check Linear by hand"),
@@ -664,7 +664,7 @@ class TextTest(unittest.TestCase):
         self.assertNotIn("No action needed", report_text("1", [], [], "u", "", {}, repo=REPO), "nothing reported")
         escalated = {"label": "a", "result": {"classification": "unclear", "action_taken": "none", "escalated": True, "reason": "x", "root_cause": "x"}}
         text = report_text("1", groups, [escalated, quiet[1]], "u", "", {}, repo=REPO)
-        self.assertIn("• *a* → unclear, no fix written, x. Needs a person, see the run", text)
+        self.assertIn("• *a* → *unclear*, no fix written, x. Needs a person, see the run", text)
         self.assertNotIn("No action needed", text, "an escalated answer without a ticket needs a person")
         self.assertNotIn("No action needed", report_text("1", groups, [dict(quiet[0], result=dict(quiet[0]["result"], escalated=True)), quiet[1]], "u", "", {}, repo=REPO), "an escalated infra answer too")
         ticket = dict(quiet[0], result={"classification": "bug", "action_taken": "ticket", "ticket_url": "https://linear.app/loft/issue/ENGQA-1/x", "root_cause": "nothing filed"})
@@ -745,7 +745,7 @@ class TextTest(unittest.TestCase):
         text = report_text("42538087111", groups, answers, "https://x/run", "S0QATEAM", {}, skipped, repo=REPO, nightly_url=RUN)
         lines = text.split("\n")
         self.assertEqual(lines[:2], [f"🤖 *Flake fixer report* · <{RUN}|nightly run 42538087111>", "4 failed specs in 3 groups"])
-        self.assertEqual(lines[3:6], ["• *a* → infra, x. Nothing filed", "• *b* → no answer, the fixer step failed, see the run", "• *c* → skipped, cap reached"])
+        self.assertEqual(lines[3:6], ["• *a* → *infra*, x. Nothing filed", "• *b* → *no answer*, the fixer step failed, see the run", "• *c* → *skipped*, cap reached"])
         self.assertEqual(lines[-1], f"<https://x/run|Autopilot run> · cc {QA}")
         self.assertEqual(text.count("subteam"), 1)
         self.assertNotIn("I reply here", text, "no PR in this report: nothing to promise")
@@ -1016,9 +1016,9 @@ class ReportTest(unittest.TestCase):
         text = report_text("1", groups, answers, "u", "", {}, skipped, repo=REPO, rel=FakeLine()).split("\n")
         self.assertEqual(text, [
             "🤖 *Flake fixer report* · `v5.0.0-rc.7` nightly run 1, triage only", "3 failed specs in 3 groups", "",
-            "• *storage* → flaky test, no fix on main yet",
-            "• *storage* → already tracked in <https://linear.app/loft/issue/ENGCP-2200/x|ENGCP-2200>, nothing new filed",
-            "• *storage* → skipped, open PR #7", "",
+            "• *storage* → *flaky test*, no fix on main yet",
+            "• *storage* → *already tracked in* <https://linear.app/loft/issue/ENGCP-2200/x|ENGCP-2200>, nothing new filed",
+            "• *storage* → *skipped*, open PR #7", "",
             "<u|Autopilot run> · cc @qa-team"])
         self.assertEqual(slack_thread.load_answers([{"label": "feature: storage"}], ""), [{"label": "feature: storage", "result": None}], "a group on main has no spec key")
 
@@ -1035,7 +1035,7 @@ class ReportTest(unittest.TestCase):
         self.assertNotIn("thread_ts", root[1], "a message of its own, not a reply")
         self.assertEqual(root[1]["text"].split("\n"), [
             f"🤖 *Flake fixer report* · `v5.0.0-rc.7` <{RUN}|nightly run 42538087111>, triage only", "1 failed spec in 1 group", "",
-            "• *auto-nodes* → product bug, no issue filed. <!subteam^S0CP> should look. Details on the run page",
+            "• *auto-nodes* → *product bug*, no issue filed. <!subteam^S0CP> should look. Details on the run page",
             "", f"cc {QA}"])
         self.assertEqual(set(SLACK_START.findall(root[1]["text"])), {"42538087111"},
                          "the Slack bot starts a run from a mention only when the thread's first message links one run")
@@ -1089,7 +1089,7 @@ class ReportTest(unittest.TestCase):
         _, result = self.run_report(send, env, groups, queued, release=RELEASE, run_url=NEXT_RUN)
         (post,) = send.posts()
         self.assertEqual((result["posted"], post[1]["thread_ts"]), (True, "7.0"))
-        self.assertEqual(post[1]["text"].split("\n")[3:], ["• *auto-nodes* → product bug, no issue filed. A person should look. Details on the run page", "", f"<{NEXT_RUN}|Autopilot run> · cc {QA}"],
+        self.assertEqual(post[1]["text"].split("\n")[3:], ["• *auto-nodes* → *product bug*, no issue filed. A person should look. Details on the run page", "", f"<{NEXT_RUN}|Autopilot run> · cc {QA}"],
                          "a run queued for the same nightly, whose report the first run's message is not, posts its whole report under it")
         plain = reply(root[1]["text"], "7.0")
         send = FakeSlack([page([plain])])
@@ -1117,7 +1117,7 @@ class ReportTest(unittest.TestCase):
         (post,) = send.posts()
         self.assertEqual((result["posted"], post[1]["thread_ts"]), (True, "5.0"))
         self.assertIn(f"`v5.0.0-rc.7` <{RUN}|nightly run 42538087111>", post[1]["text"])
-        self.assertIn("• *auto-nodes* → infra, nothing filed", post[1]["text"])
+        self.assertIn("• *auto-nodes* → *infra*, nothing filed", post[1]["text"])
         send = FakeSlack([page([])])
         _, result = self.run_report(send, env, [], [], stop_reason="too-many-failures: 23 specs failed, limit 8", release=RELEASE)
         post, details = send.posts()
@@ -1137,9 +1137,9 @@ class ReportTest(unittest.TestCase):
         (post,) = send.posts()
         self.assertEqual(post[1]["text"].split("\n"), [
             f"🤖 *Flake fixer report* · <{RUN}|nightly run 42538087111>", "4 failed specs in 3 groups", "",
-            "• *metal3* → infra, Ironic could not reach cloud-images. Nothing filed",
-            "• *kubectl-shell* → no answer, the fixer step failed, see the run",
-            "• *argocd* → product bug, filed <https://linear.app/loft/issue/ENGQA-2114/x|ENGQA-2114> for <!subteam^S0PLAT>. Restart marks a healthy app InvalidConnector",
+            "• *metal3* → *infra*, Ironic could not reach cloud-images. Nothing filed",
+            "• *kubectl-shell* → *no answer*, the fixer step failed, see the run",
+            "• *argocd* → *product bug*, filed <https://linear.app/loft/issue/ENGQA-2114/x|ENGQA-2114> for <!subteam^S0PLAT>. Restart marks a healthy app InvalidConnector",
             "", f"<https://x/run|Autopilot run> · cc {QA}"])
         send = FakeSlack([page([alert("5.0", RUN)])], replies=[{"ts": "6.0", "text": "Flake fixer report for nightly run 42538087111: 4 failed specs"}])
         _, result = self.run_report(send, env, groups, answers)
@@ -1209,7 +1209,7 @@ class ReportTest(unittest.TestCase):
                              "--answers-dir", arts, "--run-url", "u", "--out", out], send=send, env={"SLACK_BOT_TOKEN": TOKEN})
         self.assertEqual(code, 0)
         (post,) = send.posts()
-        self.assertEqual(post[1]["text"].split("\n")[3:6], ["• *a* → no answer, the fixer step failed, see the run", "• *b* → no answer, the fixer step failed, see the run", "• *c* → infra, x. Nothing filed"])
+        self.assertEqual(post[1]["text"].split("\n")[3:6], ["• *a* → *no answer*, the fixer step failed, see the run", "• *b* → *no answer*, the fixer step failed, see the run", "• *c* → *infra*, x. Nothing filed"])
 
     def test_a_selection_without_a_run_posts_nowhere(self):
         send = FakeSlack([page([alert("5.0", RUN)])])
@@ -1232,7 +1232,7 @@ class ReportTest(unittest.TestCase):
         _, result = self.run_report(send, {"SLACK_BOT_TOKEN": TOKEN}, groups, answers)
         self.assertTrue(result["posted"])
         (post,) = send.posts()
-        self.assertIn(f"• *kubectl-shell* → fix written, <{PR_URL}|PR #42> needs a person, see above", post[1]["text"])
+        self.assertIn(f"• *kubectl-shell* → *fix written*, <{PR_URL}|PR #42> needs a person, see above", post[1]["text"])
         self.assertEqual([c[0] for c in send.calls], ["conversations.history", "conversations.replies", "chat.postMessage"], "one read of the thread serves the states and the dedupe")
 
 

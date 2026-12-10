@@ -603,6 +603,15 @@ def release_entries(answers, groups, skipped, teams, repo, rel, known=None):
     return [(kind, f"• *{name}*{f' ({n} specs)' if n > 1 else ''} → {text}") for (name, kind, text), n in counts.items()]
 
 
+VERDICT_START = re.compile(r"^(• \*[^*]+\*(?: \(\d+ specs?\))? → )([^,.<]+?)(?=\s*[,.<]|$)")
+
+
+def bold_verdict(line):
+    """The verdict words of a group line in bold, before the explanation: `infra`, `fix written`, `already tracked in`, so
+    the category reads at a glance. A line without the arrow, or whose verdict starts with a link, stays as it is."""
+    return VERDICT_START.sub(lambda m: f"{m.group(1)}*{m.group(2)}*", line, count=1)
+
+
 def report_text(run_id, groups, answers, run_url, qa_group, teams, skipped=(), repo="", states=None, nightly_url="", known=None, rel=None, with_link=True):
     specs = sum(len(g.get("specs") or []) + len(g.get("covered") or []) for g in list(groups) + list(skipped))
     count = f"{specs} failed spec{'s' if specs != 1 else ''}"
@@ -618,7 +627,7 @@ def report_text(run_id, groups, answers, run_url, qa_group, teams, skipped=(), r
     total = len(groups) + len(skipped)
     lines = [f"🤖 *Flake fixer report* · {title}", f"{count} in {total} group{'s' if total != 1 else ''}", ""]
     kinds = {kind for kind, _ in entries}
-    lines += [text for _, text in entries] + [""]
+    lines += [bold_verdict(text) for _, text in entries] + [""]
     if "pending" in kinds:
         lines.append("I reply here when a PR is ready for review or needs a person.")
     elif kinds == {"quiet"}:
