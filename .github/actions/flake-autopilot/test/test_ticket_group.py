@@ -1,5 +1,6 @@
 import base64
 import contextlib
+import io
 import json
 import os
 import subprocess
@@ -482,6 +483,40 @@ class GroupTest(unittest.TestCase):
         with mock.patch("ticket_group.run_jobs", return_value=jobs) as rj:
             build(r, [], ".", "o/r", "nightly.yaml", "sha", fixes=[])
         rj.assert_called_once_with("o/r", 99)
+
+    def test_the_evidence_runs_install_the_platform_build_of_the_newest_usable_nightly(self):
+        """A quiet ticket is checked at main's head, on the Platform build the newest nightly tested, not the default release."""
+        jobs = [{"job_id": 1, "name": "Run Ginkgo E2E tests", "conclusion": "success", "url": "https://x/job/1"}]
+        with mock.patch("ticket_group.run_jobs", return_value=jobs), \
+                mock.patch("ticket_group.download_platform_image", return_value="ghcr.io/loft-sh/vcluster-platform@sha256:abc") as dl:
+            _, nightly, _ = build(result(), [], ".", "o/r", "nightly.yaml", "sha", fixes=[])
+        dl.assert_called_once_with("o/r", 100)
+        self.assertEqual(nightly["latest_run"]["platform_image"], "ghcr.io/loft-sh/vcluster-platform@sha256:abc")
+        r = result()
+        for w in r["window"]:
+            w["report_found"] = False
+        with mock.patch("ticket_group.run_jobs", return_value=jobs), mock.patch("ticket_group.download_platform_image") as dl:
+            _, nightly, _ = build(r, [], ".", "o/r", "nightly.yaml", "sha", fixes=[])
+        dl.assert_not_called()
+        self.assertEqual(nightly["latest_run"]["platform_image"], "", "no usable nightly, nothing to pin")
+        stderr = io.StringIO()
+        with mock.patch("ticket_group.run_jobs", return_value=jobs), contextlib.redirect_stderr(stderr), \
+                mock.patch("ticket_group.download_platform_image", side_effect=subprocess.CalledProcessError(1, "gh")):
+            _, nightly, _ = build(result(), [], ".", "o/r", "nightly.yaml", "sha", fixes=[])
+        self.assertEqual(nightly["latest_run"]["platform_image"], "")
+        self.assertIn("::warning::the Platform image of run 100 could not be read", stderr.getvalue())
+
+    def test_the_reruns_of_an_active_ticket_install_the_platform_build_of_the_failing_nightly(self):
+        sp = spec(["passed", "failed", "passed", "passed", "passed"])
+        run = {"run_id": 99, "url": "https://x/runs/99", "created_at": "2026-11-18T00:00:00Z", "head_sha": "sha1", "conclusion": "failure", "event": "schedule"}
+        with mock.patch("ticket_group.fetch_run", return_value=dict(run)), mock.patch("ticket_group.run_jobs", return_value=[]), \
+                mock.patch("collect_nightly.download_report", return_value=report()), \
+                mock.patch("ticket_group.platform_image_of", return_value="ghcr.io/loft-sh/vcluster-platform@sha256:def") as read_with_report, \
+                mock.patch("ticket_group.download_platform_image") as dl:
+            _, nightly, _ = build(result(sp=sp), [], ".", "o/r", "nightly.yaml", "main-sha", fixes=[])
+        read_with_report.assert_called_once_with("o/r", 99)
+        dl.assert_not_called()
+        self.assertEqual(nightly["latest_run"]["platform_image"], "ghcr.io/loft-sh/vcluster-platform@sha256:def", "read along with the report, no second download")
 
     def test_active_build_takes_the_normal_path_from_the_last_failing_nightly(self):
         sp = spec(["passed", "failed", "passed", "passed", "passed"])
