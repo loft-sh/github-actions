@@ -444,11 +444,46 @@ dispatched_release() {
   [ "$(git --git-dir="$REMOTE" rev-parse 'refs/tags/example-action/v4^{commit}')" = "$OLD_SHA" ]
 }
 
-@test "a workflow that belongs to no action's tag moves nothing" {
+@test "a changed standalone review workflow advances only its own tag" {
+  local workflow=.github/workflows/claude-code-review.yaml
+  merge_files "$workflow=on: workflow_call"
+  local previous_sha=$MERGE_SHA
+  git -C "$WORK" tag claude-code-review/v1 "$previous_sha"
+  git -C "$WORK" push -q origin refs/tags/claude-code-review/v1
+
+  merge_files "$workflow=# review fix"
+  write_push_event '[]'
+  run bash -c "cd '$WORK' && bash '$SCRIPT'"
+
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Advanced claude-code-review/v1 from $previous_sha to $MERGE_SHA."* ]]
+  [ "$(tag_commit claude-code-review/v1)" = "$MERGE_SHA" ]
+  [ "$(tag_commit example-action/v4)" = "$OLD_SHA" ]
+}
+
+@test "a removed standalone workflow blocks every tag advance" {
+  local workflow=.github/workflows/claude-code-review.yaml
+  merge_files "$workflow=on: workflow_call"
+  local previous_sha=$MERGE_SHA
+  git -C "$WORK" tag claude-code-review/v1 "$previous_sha"
+  git -C "$WORK" push -q origin refs/tags/claude-code-review/v1
+
+  git -C "$WORK" rm "$workflow"
+  merge_files ".github/actions/example-action/action.yml=# action fix"
+  export GH_FILES_JSON='[[{"filename":".github/actions/example-action/action.yml"},{"filename":".github/workflows/claude-code-review.yaml","status":"removed"}]]'
+  run bash -c "cd '$WORK' && bash '$SCRIPT'"
+
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Changed workflow $workflow is missing at merge commit"* ]]
+  [ "$(tag_commit claude-code-review/v1)" = "$previous_sha" ]
+  [ "$(tag_commit example-action/v4)" = "$OLD_SHA" ]
+}
+
+@test "an unregistered workflow moves nothing" {
   export GH_FILES_JSON='[[{"filename":".github/workflows/some-other.yaml"}]]'
   run bash -c "cd '$WORK' && bash '$SCRIPT'"
   [ "$status" -eq 0 ]
-  [[ "$output" == *"No action directories changed in PR #17; no tags to advance."* ]]
+  [[ "$output" == *"No tagged actions or workflows changed in PR #17; no tags to advance."* ]]
   [ "$(git --git-dir="$REMOTE" rev-parse 'refs/tags/example-action/v4^{commit}')" = "$OLD_SHA" ]
 }
 
