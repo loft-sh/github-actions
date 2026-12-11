@@ -1,0 +1,115 @@
+# No literal expression syntax anywhere in this file outside the expression
+# fields at the bottom: the runner parses expressions across the whole manifest
+# and rejects the github context in description positions. Name the contexts in
+# prose; the README carries the exact caller expressions.
+name: Security wording
+description: |
+  Finds wording that can name a security flaw in text that is about to become
+  public: a pull request title and body, the commit messages in a range, or a
+  release body in a file. Every line is matched against the term and allow
+  lists in this action's rules.toml, never against a file in the checkout, so
+  a pull request cannot weaken the list it is judged against.
+
+  A match is reported, not failed: result is match and the step succeeds, so a
+  later job bound to a protected Environment can wait for a person to approve.
+  The security-wording reusable workflow wires that up for pull requests. Set
+  fail-on-match to true to stop the job instead. Only a scan that could not
+  judge its input fails the step, with result error.
+
+inputs:
+  title:
+    description: |
+      Pull request title. Pass the github.event.pull_request.title context.
+      A dependency title, such as one starting with chore(deps):, clears
+      advisory references (CVE and GHSA ids, the word security) in the title,
+      and the body is then not scanned.
+    required: false
+    default: ''
+  body:
+    description: |
+      Pull request body. Pass the github.event.pull_request.body context.
+      HTML comments and bot review summaries are not scanned.
+    required: false
+    default: ''
+  from:
+    description: |
+      Range start for commit messages, exclusive. Pass the
+      github.event.pull_request.base.sha context. Needs a checkout with
+      fetch-depth 0. Empty skips commit messages.
+    required: false
+    default: ''
+  to:
+    description: 'Range end for commit messages, inclusive.'
+    required: false
+    default: 'HEAD'
+  commit-scope:
+    description: |
+      full scans each commit message, subject scans only its first line. Use
+      full where whole messages become public (the OSS mirror replays them),
+      and subject where only subjects do (a changelog built from subjects).
+    required: false
+    default: 'full'
+  text-file:
+    description: |
+      Path to a text file to scan, such as a release body before it is
+      published. Each line is judged on its own, so a changelog entry for a
+      dependency change may name the advisory it picks up.
+    required: false
+    default: ''
+  skip-branches:
+    description: |
+      Comma-separated glob patterns. When branch matches one, nothing is
+      scanned. Intended for branches that carry text which is already public,
+      such as the OSS sync branches. Always pass head-repository alongside.
+    required: false
+    default: ''
+  branch:
+    description: 'Branch matched against skip-branches. Pass the github.event.pull_request.head.ref context.'
+    required: false
+    default: ''
+  head-repository:
+    description: |
+      Repository the branch lives on. Pass the
+      github.event.pull_request.head.repo.full_name context. A fork chooses its
+      own branch names, so skip-branches is ignored for one.
+    required: false
+    default: ''
+  fail-on-match:
+    description: 'true fails the step when anything matches. The default reports and succeeds.'
+    required: false
+    default: 'false'
+
+outputs:
+  result:
+    description: 'pass, match, skipped (skip-branches matched), or error when the scan could not run.'
+    value: ${{ steps.scan.outputs.result }}
+  match-count:
+    description: 'Number of findings, one per term and line.'
+    value: ${{ steps.scan.outputs.match-count }}
+  skipped:
+    description: 'true when skip-branches matched and nothing was scanned.'
+    value: ${{ steps.scan.outputs.skipped }}
+
+runs:
+  using: composite
+  steps:
+    - name: Scan for security wording
+      id: scan
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        INPUT_TITLE: ${{ inputs.title }}
+        INPUT_BODY: ${{ inputs.body }}
+        INPUT_FROM: ${{ inputs.from }}
+        INPUT_TO: ${{ inputs.to }}
+        INPUT_COMMIT_SCOPE: ${{ inputs.commit-scope }}
+        INPUT_TEXT_FILE: ${{ inputs.text-file }}
+        INPUT_SKIP_BRANCHES: ${{ inputs.skip-branches }}
+        INPUT_BRANCH: ${{ inputs.branch }}
+        INPUT_HEAD_REPOSITORY: ${{ inputs.head-repository }}
+        INPUT_FAIL_ON_MATCH: ${{ inputs.fail-on-match }}
+      run: python3 "$ACTION_PATH/src/scan.py"
+
+branding:
+  icon: 'eye'
+  color: 'orange'

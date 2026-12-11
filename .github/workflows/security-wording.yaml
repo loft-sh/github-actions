@@ -1,0 +1,94 @@
+name: Security wording
+
+# Holds a pull request whose title, body or commit messages match the shared
+# security-wording term list until an approver of a protected Environment
+# approves it. Call it from a pull_request workflow (opened, edited,
+# synchronize, reopened) and make the Verdict job a required check:
+#
+#   scan     runs the security-wording action; a match is an output, not a failure
+#   review   runs only on a match, bound to the Environment, so it waits for an
+#            approver; rewording the PR starts a new run that skips it
+#   verdict  passes on pass or skipped, or on a match once review succeeded;
+#            fails on a scan error or a rejected review
+#
+# While review waits, verdict has not started, so the required check stays
+# pending and the PR cannot merge. The Environment must exist in the calling
+# repository with required reviewers, "Prevent self-review" on, and a
+# deployment branch policy that admits pull request refs.
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: 'Environment whose required reviewers approve a match. It must exist in the calling repository.'
+        type: string
+        default: 'security-wording-review'
+      commit-scope:
+        description: 'full scans whole commit messages, subject only their first lines. Use full where whole messages become public, as through the OSS mirror.'
+        type: string
+        default: 'full'
+      skip-branches:
+        description: 'Comma-separated glob patterns of same-repository head branches that carry already public text and are not scanned.'
+        type: string
+        default: ''
+    outputs:
+      result:
+        description: 'Scan result: pass, match, skipped or error.'
+        value: ${{ jobs.scan.outputs.result }}
+
+permissions: {}
+
+jobs:
+  scan:
+    name: Scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      result: ${{ steps.scan.outputs.result }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - id: scan
+        uses: loft-sh/github-actions/.github/actions/security-wording@security-wording/v1 # zizmor: ignore[unpinned-uses] -- internal loft-sh/github-actions coordination tag
+        with:
+          title: ${{ github.event.pull_request.title }}
+          body: ${{ github.event.pull_request.body }}
+          from: ${{ github.event.pull_request.base.sha }}
+          to: ${{ github.event.pull_request.head.sha }}
+          commit-scope: ${{ inputs.commit-scope }}
+          branch: ${{ github.event.pull_request.head.ref }}
+          head-repository: ${{ github.event.pull_request.head.repo.full_name }}
+          skip-branches: ${{ inputs.skip-branches }}
+
+  review:
+    name: Review
+    needs: scan
+    if: needs.scan.outputs.result == 'match'
+    runs-on: ubuntu-latest
+    permissions: {}
+    environment: ${{ inputs.environment }}
+    steps:
+      - run: echo "An approver of the review environment cleared the held wording."
+
+  verdict:
+    name: Verdict
+    needs: [scan, review]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - env:
+          SCAN: ${{ needs.scan.outputs.result }}
+          REVIEW: ${{ needs.review.result }}
+        run: |
+          case "$SCAN:$REVIEW" in
+            pass:* | skipped:* | match:success) exit 0 ;;
+            match:*) echo "::error::Security wording was held and not approved. Reword it, then push or edit the pull request." ;;
+            *) echo "::error::The security wording scan did not run cleanly (result '$SCAN'). See the Scan job." ;;
+          esac
+          exit 1
