@@ -27,6 +27,28 @@ def listed(run_id, marker, status="completed", conclusion="success"):
             "status": status, "conclusion": conclusion, "html_url": f"https://x/runs/{run_id}"}
 
 
+class ReadRetryTest(unittest.TestCase):
+    def test_a_read_survives_one_server_error_and_a_write_is_never_repeated(self):
+        import collect_nightly
+        calls, slept = [], []
+
+        def run(cmd, **kw):
+            calls.append(cmd)
+            if len(calls) == 1 or cmd[1:3] == ["pr", "comment"]:
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="HTTP 502 Bad Gateway")
+            return subprocess.CompletedProcess(cmd, 0, stdout='{"id": 1}', stderr="")
+        with mock.patch.object(rerun_specs.subprocess, "run", side_effect=run), mock.patch.object(collect_nightly, "RETRY_SLEEP", slept.append):
+            self.assertEqual(rerun_specs.gh_api("repos/o/r"), {"id": 1})
+            self.assertEqual((len(calls), slept), (2, [2]), "the read was asked once more after a short pause")
+            with self.assertRaises(RuntimeError) as ctx:
+                rerun_specs.gh("pr", "comment", "1", "--repo", "o/r", "--body", "x")
+        self.assertEqual(len(calls), 3, "a write is not repeated: it may have gone through")
+        self.assertIn("gh pr comment 1 failed: HTTP 502", str(ctx.exception))
+        self.assertFalse(rerun_specs.reads(("api", "-X", "POST", "repos/o/r/dispatches")), "an api call with a method or a field is a write")
+        self.assertFalse(rerun_specs.reads(("api", "repos/o/r/issues/1/labels", "-f", "labels=x")))
+        self.assertTrue(rerun_specs.reads(("pr", "diff", "1")) and rerun_specs.reads(("api", "--paginate", "repos/o/r/pulls")))
+
+
 class HelpersTest(unittest.TestCase):
     def test_slug(self):
         self.assertEqual(slug("managementv1: team"), "managementv1-team")

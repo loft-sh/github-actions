@@ -8,6 +8,7 @@ import json
 import os
 import re
 import subprocess
+import time
 import sys
 import uuid
 import zipfile
@@ -102,11 +103,28 @@ def credential_like(key, value):
     return len(value) >= 8 and (not PLAIN_NAME.fullmatch(value) or LONG_OPAQUE.fullmatch(value) is not None)
 
 
+TRANSIENT = re.compile(rb"HTTP 5\d\d|timed? ?out|connection reset|unexpected EOF|temporarily unavailable|TLS handshake", re.I)
+RETRY_SLEEP = time.sleep
+
+
+def retried(call, attempts=3):
+    """`call()` again after a brief server or network error, twice at most; any other error raises at once."""
+    for attempt in range(attempts):
+        try:
+            return call()
+        except subprocess.CalledProcessError as e:
+            err = e.stderr if isinstance(e.stderr, bytes) else str(e.stderr or "").encode()
+            if attempt == attempts - 1 or not TRANSIENT.search(err):
+                raise
+            RETRY_SLEEP(2 * (attempt + 1))
+
+
 def gh_api(path, binary=False):
+    """One GitHub API read, through `retried`."""
     # Raw responses may contain ANSI (Ginkgo logs) or arbitrary archive bytes.
     # Capture them for parsing; never render them directly to the terminal.
     cmd = ["gh", "api"] + (["--allow-escape-sequences"] if binary else []) + [path]
-    out = subprocess.run(cmd, check=True, capture_output=True)
+    out = retried(lambda: subprocess.run(cmd, check=True, capture_output=True))
     return out.stdout if binary else json.loads(out.stdout)
 
 

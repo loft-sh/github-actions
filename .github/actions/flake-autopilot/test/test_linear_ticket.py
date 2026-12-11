@@ -730,6 +730,42 @@ class MergedTest(unittest.TestCase):
         q.assert_not_called()
         self.assertEqual((out["state"], out["moved_to"], out["body"]), ("Ready for Release", None, "✅ [PR #9](https://github.com/o/r/pull/9) is merged. Moved the ticket to Ready for Release.\n"))
 
+    def test_a_pr_the_label_step_refused_keeps_the_ticket_out_of_in_review(self):
+        res = {"classification": "flaky", "action_taken": "pr", "pr_url": "https://github.com/o/r/pull/9", "pr_accepted": False, "pr_rejected": "not the bot's open draft on its branch",
+               "reason": "x", "escalated": False}
+        body, state = answer(verdict("active"), WHO, RUN, "o/r", [{"label": "a", "result": res}], in_progress=True)
+        self.assertEqual(state, "Backlog", "no fix under way, so the ticket goes back where it was, not to In Review")
+        self.assertIn("**No fix from me.", body)
+        self.assertIn("- **Result:** the fixer named [PR #9](https://github.com/o/r/pull/9), not the bot's open draft on its branch, so it was not verified", body)
+        res["pr_accepted"] = True
+        self.assertEqual(answer(verdict("active"), WHO, RUN, "o/r", [{"label": "a", "result": res}], in_progress=True)[1], "In Review")
+
+    def test_a_failed_run_tells_the_ticket_and_moves_it_back(self):
+        """Item 11 of ENGQA-2190: a run that died before a verdict used to leave the ticket In Progress with no word."""
+        body, state = answer(verdict("failed-run", reason="the run failed before a verdict"), WHO, RUN, "o/r", in_progress=True)
+        self.assertIn("**The run failed before I could decide. Needs a person, see the run.**", body)
+        self.assertIn("- **Ticket:** moved back to Backlog", body)
+        self.assertEqual(state, "Backlog")
+        body, state = answer(verdict("failed-run"), WHO, RUN, "o/r")
+        self.assertIsNone(state, "a ticket this run never moved stays where it is")
+        self.assertNotIn("moved", body)
+
+    def test_main_without_a_verdict_file_answers_a_failed_run(self):
+        with tempfile.TemporaryDirectory() as d:
+            ticket_path, out = os.path.join(d, "ticket.json"), os.path.join(d, "answer.json")
+            with open(ticket_path, "w") as f:
+                json.dump({"ticket": verdict("quiet")["ticket"], "spec": spec()}, f)
+            argv = ["linear_ticket.py", "--repo", "o/r", "--verdict", os.path.join(d, "missing", "verdict.json"), "--ticket", ticket_path, "--in-progress", "true",
+                    "--run-url", RUN, "--out", out, "--dry-run"]
+            with mock.patch.object(sys, "argv", argv), mock.patch.dict(os.environ, {"LINEAR_TOKEN": "", "QA_BOT_CLIENT_SECRET": ""}), \
+                    mock.patch.object(linear_ticket, "mention", return_value=WHO), mock.patch.object(linear_ticket, "last_asked", return_value=""), \
+                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                main()
+            with open(out) as f:
+                result = json.load(f)
+        self.assertEqual((result["ticket"], result["verdict"], result["state"], result["dry_run"]), ("ENGQA-1", "failed-run", "Backlog", True))
+        self.assertIn("The run failed before I could decide", result["body"])
+
     def test_main_reads_the_pr_and_needs_no_verdict(self):
         with tempfile.TemporaryDirectory() as d:
             out, summary = os.path.join(d, "merged.json"), os.path.join(d, "summary")
@@ -1106,7 +1142,14 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("(needs.select.outputs.ticket-found != 'true' || needs.select.outputs.verdict == 'active')", fix,
                       "a ticket run fixes only a spec that failed in a nightly, so the fixer has that night's logs")
         job = text[text.index("  ticket-answer:\n"):text.index("  report:\n")]
-        self.assertIn("if: ${{ !cancelled() && needs.ticket-verdict.result == 'success' }}", job, "a skipped fix job does not stop the answer")
+        self.assertIn("if: ${{ !cancelled() && needs.select.outputs.ticket-found == 'true' }}", job,
+                      "a skipped fix job or a failed verdict job does not stop the answer: the ticket hears of a failed run")
+        self.assertNotIn("needs.ticket-verdict.result == 'success'", job)
+        self.assertNotIn("needs.select.result == 'success'", job, "a select job that crashed after it found the ticket still gets an answer")
+        self.assertIn('[ -f "$ticket" ] || ticket="$ARTIFACTS/flake-autopilot-ticket/ticket.json"', job, "the ticket kept right after it was read, when the final upload never happened")
+        select = text[text.index("  select:\n"):text.index("  rerun:\n")]
+        self.assertLess(select.index("name: flake-autopilot-ticket"), select.index("id: ticket-group"), "the ticket is kept before anything that can crash")
+        self.assertIn("if: ${{ !cancelled() && steps.ticket.outputs.ticket-found == 'true' }}\n        uses: actions/upload-artifact", select, "the final upload runs after a crash too")
         self.assertIn("pattern: flake-autopilot-*", job)
         self.assertIn("    permissions:\n      contents: read\n      pull-requests: read\n    steps:\n", job, "a fixed verdict reads the fix PR to tell whether it is released, and the job writes nothing")
         by_name = ("        with:\n          name: flake-autopilot-input\n          path: ${{ runner.temp }}/flake-autopilot/artifacts/flake-autopilot-input\n")
@@ -1121,7 +1164,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("needs: [select, ticket-verdict, fix]", job)
         self.assertIn("IN_PROGRESS: ${{ needs.select.outputs.ticket-in-progress }}", job)
         self.assertIn('--in-progress "$IN_PROGRESS"', job)
-        self.assertIn('--answers-dir "$ARTIFACTS" --ticket "$ARTIFACTS/flake-autopilot-input/ticket.json"', job,
+        self.assertIn('--answers-dir "$ARTIFACTS" --ticket "$ticket"', job,
                       "the nightlies a fix the fixer found is checked against come with the ticket's artifact")
         select = text[text.index("  select:\n"):text.index("  rerun:\n")]
         self.assertIn("      ticket-in-progress: ${{ steps.ticket-start.outputs.in-progress || 'false' }}\n", select)

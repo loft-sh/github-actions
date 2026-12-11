@@ -10,7 +10,7 @@ import sys
 import time
 from datetime import datetime, timezone
 
-from collect_nightly import DOWNLOAD_ERRORS, FAIL_STATES, download_report, parse_report, setting
+from collect_nightly import DOWNLOAD_ERRORS, FAIL_STATES, download_report, parse_report, retried, setting
 
 WORKFLOW = "e2e-ginkgo.yaml"
 OPTIONAL_INPUTS = "ginkgo-repeat,use-license-server,arch,compose-with-pr,run-label"  # what loft-enterprise's e2e workflow takes beyond the inputs every repository's has
@@ -32,11 +32,28 @@ REPEAT_WAIT_MINUTES = 30
 ARCHES = ("arm64", "amd64")
 
 
+READ_COMMANDS = {("pr", "diff"), ("pr", "view"), ("pr", "checks"), ("run", "view"), ("run", "list"), ("run", "download")}
+WRITE_FLAGS = ("-X", "--method", "-f", "--raw-field", "-F", "--field", "--input")
+
+
+def reads(args):
+    """True for a `gh` call that only reads, a plain `gh api` GET or a view, diff, list or download: repeating one of
+    these after a brief error repeats nothing, where a repeated comment, label or dispatch could go through twice."""
+    if tuple(args[:1]) == ("api",):
+        return not any(a in WRITE_FLAGS or a.startswith(("-X", "--method=")) for a in args)
+    return tuple(args[:2]) in READ_COMMANDS
+
+
 def gh(*args):
-    out = subprocess.run(["gh", *args], capture_output=True, text=True)
-    if out.returncode != 0:
-        raise RuntimeError(f"gh {' '.join(args[:3])} failed: {out.stderr.strip()[:500]}")
-    return out.stdout
+    def run():
+        out = subprocess.run(["gh", *args], capture_output=True, text=True)
+        if out.returncode != 0:
+            raise subprocess.CalledProcessError(out.returncode, ["gh", *args], out.stdout, out.stderr)
+        return out
+    try:
+        return (retried(run) if reads(args) else run()).stdout
+    except subprocess.CalledProcessError as e:
+        raise RuntimeError(f"gh {' '.join(args[:3])} failed: {(e.stderr or '').strip()[:500]}") from None
 
 
 def gh_api(path):

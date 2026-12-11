@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from collect_nightly import DOWNLOAD_ERRORS, FAIL_STATES, download_platform_image, download_report, parse_report, redact, setting, test_roots, write_output
 from known_issues import MAX_KEY, failure_core, stamped_specs
 from rerun_specs import FIND_MINUTES, dispatch, e2e_workflow, find_runs, gh, gh_api, wait_runs
+from select_groups import is_bot
 from slack_thread import said
 
 BOT_BRANCH_PREFIX = "flake-fixer/"
@@ -67,6 +68,8 @@ def skip_reason(repo, pr):
         return f"PR #{pr['number']} is {pr['state']}"
     if pr["head_repo"] != repo:
         return f"PR #{pr['number']} comes from another repository"
+    if not is_bot(pr.get("author")):
+        return f"PR #{pr['number']} is by {pr.get('author') or 'an unknown author'}, not the bot"
     if not pr["branch"].startswith(BOT_BRANCH_PREFIX):
         return f"PR #{pr['number']} is not on a `{BOT_BRANCH_PREFIX}` branch"
     if not pr["draft"]:
@@ -866,30 +869,31 @@ def verify(args):
         record(args, pr, result, last_round)
         finish(args, result)
         return exit_code(result, last_round)
-    files = pr_files(args.repo, pr["number"])
-    roots = test_roots()
-    outside = [f for f in files if not f.startswith(roots)]
-    if outside:  # a bot commit outside the test roots would run with the Ginkgo workflow's credentials; a person decides
-        where = " or ".join(f"`{r}`" for r in roots)
-        result = {**base, "files": files, "verdict": "blocked", "reason": f"files outside {where}: " + ", ".join(f"`{f}`" for f in outside[:8])}
-        record(args, pr, result, last_round)
-        finish(args, result)
-        return exit_code(result, last_round)
-    passed, lint_lines = lint(args.repo, pr["number"], args.lint)
-    if not passed:
-        result = {**base, "files": files, "lint": lint_lines, "verdict": "failed"}
-        record(args, pr, result, last_round)
-        finish(args, result)
-        print(f"PR #{pr['number']} round {args.round}: {result['verdict']} (the flake lint)")
-        return exit_code(result, last_round)
-    targets = base["targets"]
-    if not targets:  # without the spec's name a green run proves nothing, and the agent cannot fix a body by revising
-        result = {**base, "files": files, "lint": lint_lines, "verdict": "blocked", "reason": NO_SPEC}
-        record(args, pr, result, last_round)
-        finish(args, result)
-        return exit_code(result, last_round)
     markers = f"flake-autopilot-verify-{pr['number']}-r{args.round}-1 to -{args.runs}"
+    files, lint_lines = [], []
     try:
+        files = pr_files(args.repo, pr["number"])
+        roots = test_roots()
+        outside = [f for f in files if not f.startswith(roots)]
+        if outside:  # a bot commit outside the test roots would run with the Ginkgo workflow's credentials; a person decides
+            where = " or ".join(f"`{r}`" for r in roots)
+            result = {**base, "files": files, "verdict": "blocked", "reason": f"files outside {where}: " + ", ".join(f"`{f}`" for f in outside[:8])}
+            record(args, pr, result, last_round)
+            finish(args, result)
+            return exit_code(result, last_round)
+        passed, lint_lines = lint(args.repo, pr["number"], args.lint)
+        if not passed:
+            result = {**base, "files": files, "lint": lint_lines, "verdict": "failed"}
+            record(args, pr, result, last_round)
+            finish(args, result)
+            print(f"PR #{pr['number']} round {args.round}: {result['verdict']} (the flake lint)")
+            return exit_code(result, last_round)
+        targets = base["targets"]
+        if not targets:  # without the spec's name a green run proves nothing, and the agent cannot fix a body by revising
+            result = {**base, "files": files, "lint": lint_lines, "verdict": "blocked", "reason": NO_SPEC}
+            record(args, pr, result, last_round)
+            finish(args, result)
+            return exit_code(result, last_round)
         dispatched = time.time()
         errors = nightly_errors(pr["body"])
         pr["platform_image"] = nightly_platform_image(args.repo, pr["body"])

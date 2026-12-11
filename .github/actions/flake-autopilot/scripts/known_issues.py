@@ -13,7 +13,7 @@ import time
 import urllib.parse
 
 from collect_nightly import RUNNER_PATH_MARKER, gh_api, redact
-from select_groups import BOT_LOGIN, TRUNCATED, names_spec, own_spec_text
+from select_groups import TRUNCATED, is_bot, names_spec, own_spec_text
 from ticket_spec import LINEAR_API, auth_header, linear_token, linear_query  # noqa: F401 - one Linear client for both modes
 
 ISSUES_QUERY = """query($term: String!, $first: Int!) {
@@ -285,7 +285,7 @@ def pr_light(item, matched):
     """What a search hit says about a pull request on its own: enough for the flags, without a call per PR."""
     author = (item.get("user") or {}).get("login") or ""
     state = "merged" if (item.get("pull_request") or {}).get("merged_at") else item.get("state") or ""
-    bot = BOT_LOGIN in author
+    bot = is_bot(author)
     return {"number": item["number"], "url": item.get("html_url") or "", "title": item.get("title") or "", "state": state,
             "draft": bool(item.get("draft")), "bot": bot, "declined": bot and state == "closed",
             "created_at": item.get("created_at") or "", "closed_at": item.get("closed_at") or "", "matched": sorted(matched)}

@@ -98,7 +98,7 @@ def part(title, text):
 
 def fix_pr(res, repo):
     """True when the fixer's answer opened a pull request of this repository."""
-    return res.get("action_taken") == "pr" and bool(pr_url_pattern(repo).match(res.get("pr_url") or ""))
+    return res.get("action_taken") == "pr" and bool(pr_url_pattern(repo).match(res.get("pr_url") or "")) and res.get("pr_accepted") is not False
 
 
 def asked(reason):
@@ -139,7 +139,10 @@ def fixer_report(a, ticket_id, repo):
         other = link(m.group(1), url) if m and m.group(1) != ticket_id else ""
         kind = CLASS_WORDS.get(res.get("classification"), "no classification given")
         asks = bool(res.get("escalated")) or bool(REJECTED.search(res.get("reason") or ""))
-        if res.get("action_taken") == "pr":
+        refused = pr_url_pattern(repo).match(res.get("pr_url") or "") if res.get("pr_accepted") is False else None
+        if refused:
+            result = f"the fixer named {link('PR #' + refused.group(1), res['pr_url'])}, {res.get('pr_rejected') or 'refused by the label step'}, so it was not verified"
+        elif res.get("action_taken") == "pr":
             result = "the fixer reported a fix PR, but its link is not usable"
         elif other:
             result = f"{kind}, filed {other}" if res.get("action_taken") == "ticket" else f"already tracked in {other}"
@@ -352,6 +355,8 @@ def outcome(v, spec, tag, unread=False, again=""):
         return f"I could not tell which test this ticket is about. {len(matches)} tests match:", listed, [], f"{why} {SPEC_LINE.format(again=again)}".strip()
     if verdict == "not-found":
         return "I could not match this ticket to a test in the nightly reports.", [], [], SPEC_LINE.format(again=again)
+    if verdict == "failed-run":
+        return "The run failed before I could decide. Needs a person, see the run.", [], [], ""
     if verdict == "not-covered":
         return "This ticket is about another repository's test. I only cover the nightly of the repository I run in.", [], [], ""
     return f"{verdict}: {v.get('reason', '')}.", [], [], ""
@@ -375,7 +380,7 @@ def answer(v, who, run_url, repo, answers=None, in_progress=False):
         state = "In Review"
     if state and stays(current, state):
         state = None
-    back = bool(in_progress) and verdict == "active" and not pending and current.get("type") in NOT_STARTED
+    back = bool(in_progress) and verdict in ("active", "failed-run") and not pending and current.get("type") in NOT_STARTED
     if back:
         state = current["name"]
     if fixer_answered:
@@ -464,6 +469,15 @@ def write_summary(path, result):
         f.write("\n".join(lines) + "\n")
 
 
+def failed_run(ticket_path):
+    """The verdict when the run failed before writing one: the ticket hears of it and goes back to where it was."""
+    data = {}
+    if ticket_path and os.path.isfile(ticket_path):
+        with open(ticket_path) as f:
+            data = json.load(f)
+    return {"verdict": "failed-run", "reason": "the run failed before a verdict", "ticket": data.get("ticket") or {}, "spec": data.get("spec") or {}, "evidence": None}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", default="loft-sh/loft-enterprise")
@@ -513,8 +527,11 @@ def main():
         return
     if not args.verdict:
         ap.error("one of --verdict, --merged-pr and --start is required")
-    with open(args.verdict) as f:
-        v = json.load(f)
+    if os.path.isfile(args.verdict):
+        with open(args.verdict) as f:
+            v = json.load(f)
+    else:
+        v = failed_run(args.ticket)
     ticket = v.get("ticket") or {}
     answers = None
     if args.groups and args.answers_dir and os.path.isfile(args.groups):

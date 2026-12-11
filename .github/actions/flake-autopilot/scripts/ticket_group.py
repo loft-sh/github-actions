@@ -15,7 +15,7 @@ import urllib.parse
 
 from collect_nightly import DOWNLOAD_ERRORS, download_platform_image, FAIL_STATES, failure_entry, fetch_reports, fetch_run, gh_api, platform_image_of, platform_image_read, run_jobs, setting, write_output
 from rerun_specs import optional_inputs
-from select_groups import BOT_LOGIN, fixer_pr, ginkgo_filter, group_label, history_marks, open_prs, own_words, pr_names_spec, select, spec_for_agent
+from select_groups import fixer_pr, ginkgo_filter, group_label, history_marks, is_bot, open_prs, own_words, pr_names_spec, select, spec_for_agent
 from verify_fix import pr_files
 
 GONE_NIGHTS = 3
@@ -143,7 +143,7 @@ def merged_names_spec(repo, pr, full_name):
     """`pr_names_spec` for a merged PR from the search, which carries no branch. Only a PR the bot opened needs it, to
     tell whether its `## Spec` section is the part that counts; one whose branch cannot be read does not count."""
     named = pr_names_spec(pr, full_name)
-    if not named or BOT_LOGIN not in pr["author"]:
+    if not named or not is_bot(pr["author"]):
         return named
     branch = head_branch(repo, pr["number"])
     return branch is not None and pr_names_spec(dict(pr, branch=branch), full_name)

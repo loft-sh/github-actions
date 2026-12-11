@@ -14,6 +14,13 @@ IGNORED_LABELS = {"pr", "nightly", "core", "non-default", "experimental", "manag
 IGNORED_PREFIXES = ("hyperscaler:", "deployment:", "postgresql:", "mysql:", "mariadb:", "prerelease")
 BOT_LOGIN = "vcluster-qa-bot"
 BOT_BRANCH_PREFIX = "flake-fixer/"
+BOT_LOGINS = frozenset({f"{BOT_LOGIN}[bot]", f"app/{BOT_LOGIN}"})
+
+
+def is_bot(login):
+    """True for the QA app's own login, exactly as the REST API (`vcluster-qa-bot[bot]`) or `gh pr view`
+    (`app/vcluster-qa-bot`) spells it; the bare name is a different GitHub login, and so is one that contains it."""
+    return (login or "") in BOT_LOGINS
 
 
 def ignored():

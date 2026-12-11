@@ -257,6 +257,33 @@ class ScriptTest(unittest.TestCase):
                 self.assertNotIn("stamped", text, bad)
                 self.assertEqual(body, "", "nothing is written without a plain requester id")
 
+    def test_the_bot_is_known_by_its_exact_login_in_both_spellings(self):
+        self.assertTrue(agent_result.bot_draft({**FACTS, "author": {"login": "app/vcluster-qa-bot"}}), "the login as gh pr view spells it")
+        self.assertFalse(agent_result.bot_draft({**FACTS, "author": {"login": "vcluster-qa-bot-fan"}}), "a login that contains the app name is not the app")
+        self.assertFalse(agent_result.bot_draft({**FACTS, "author": {"login": "vcluster-qa-bot"}}), "the bare name is a different GitHub login")
+
+    def test_a_refused_label_keeps_the_pr_number_from_the_verification(self):
+        """The verification starts from the PR number this step outputs: a PR the label step refused must not reach it."""
+        with tempfile.TemporaryDirectory() as d:
+            stub = os.path.join(d, "gh")
+            with open(stub, "w") as f:
+                f.write('#!/bin/sh\n[ "$1 $2" = "pr view" ] && { cat "$0.facts"; exit 0; }\nexit 0\n')
+            os.chmod(stub, 0o755)
+            with open(stub + ".facts", "w") as f:
+                json.dump({**FACTS, "author": {"login": "anvesh-loft"}}, f)
+            rf, summary, out = (os.path.join(d, n) for n in ("r", "s", "out"))
+            with open(rf, "w") as f:
+                f.write(json.dumps(GOOD))
+            proc = subprocess.run([sys.executable, SCRIPT, "--group-label", "feature: a", "--conclusion", "success", "--result-file", rf, "--summary", summary, "--github-output", out, "--save", os.path.join(d, "saved.json")],
+                                  capture_output=True, text=True, env={**os.environ, "PATH": d + os.pathsep + os.environ["PATH"]})
+            with open(out) as f:
+                written = f.read()
+            with open(os.path.join(d, "saved.json")) as f:
+                saved = json.load(f)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertRegex(written, r"^pr-number<<EOF_[0-9a-f]+\n\nEOF_[0-9a-f]+\n$", "no PR number for a PR the label step refused")
+        self.assertEqual((saved["pr_accepted"], saved["pr_rejected"]), (False, "not the bot's open draft on its branch"), "the saved answer says so, for the Slack and Linear reports")
+
     def test_a_persons_pr_on_the_bot_prefix_is_neither_labelled_nor_stamped(self):
         with tempfile.TemporaryDirectory() as d:
             stub = os.path.join(d, "gh")
