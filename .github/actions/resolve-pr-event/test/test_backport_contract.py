@@ -104,6 +104,18 @@ def test_review_event_guard(event, owner, head, expected):
     assert eval(expression, {'__builtins__': {}}) is expected
 
 
+def test_review_forwards_optional_model_to_claude_code():
+    text = (WORKFLOWS / 'claude-code-review.yaml').read_text()
+    inputs = text.split('    inputs:\n', 1)[1].split('    secrets:\n', 1)[0]
+    assert re.search(r"model:\n(?:\s+.*\n)*?\s+required: false\n\s+type: string\n\s+default: ''", inputs)
+    review = jobs('claude-code-review.yaml')['claude-review']
+    args = review.split('claude_args: |\n', 1)[1]
+    # An empty model adds no flag, so existing callers keep the action default.
+    assert "${{ inputs.model != '' && format('--model {0}', inputs.model) || '' }}" in args
+    smoke = jobs('test-claude-code-review.yaml')['claude-review']
+    assert re.search(r'with:\n\s+model: \S+', smoke)
+
+
 def test_smoke_verifiers_need_no_token_permissions():
     for filename in ('test-backport.yaml', 'test-claude-code-review.yaml'):
         assert 'permissions: {}' in jobs(filename)['verify']
