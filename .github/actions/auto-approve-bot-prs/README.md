@@ -207,8 +207,9 @@ runs the QA review gate (`qa-review-gate`), the gate gives its bot pass
 to a head the bot itself made, or to a rebase that kept this approver's approval. When the newest `qa-review` run on the head is
 anything else (an out-of-scope pass, a panel verdict, an override), neither
 approval path approves, so a person who pushes a conflict fix cannot merge it on
-the bot's approval alone. A repo without the gate has no such run and is not
-affected. If the run cannot be read, the PR is not approved.
+the bot's approval alone. On the pull request event path, a missing gate also
+prevents approval and logs a warning to add the gate. If the run cannot be
+read, the PR is not approved.
 
 ## Merging
 

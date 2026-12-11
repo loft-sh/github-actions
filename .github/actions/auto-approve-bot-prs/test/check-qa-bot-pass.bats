@@ -26,15 +26,16 @@ runs() { local IFS=,; printf '{"check_runs":[%s]}' "$*"; }
   [ "$(kv proceed)" = "proceed=true" ]
 }
 
-@test "a repo without the gate proceeds" {
+@test "a backport without the gate is left for a person" {
   run "$SCRIPT"
   [ "$status" -eq 0 ]
-  [ "$(kv proceed)" = "proceed=true" ]
+  [ "$(kv proceed)" = "proceed=false" ]
+  [[ "$output" == *"::warning::No qa-review check found for this head; add the qa-review gate to the repository."* ]]
 }
 
 @test "a qa-review run from another app is not the gate" {
   GH_MOCK_CHECK_RUNS_JSON="$(runs "$(qa_run 5 qa-review-gate:scope 99)")" run "$SCRIPT"
-  [ "$(kv proceed)" = "proceed=true" ]
+  [ "$(kv proceed)" = "proceed=false" ]
 }
 
 @test "a person's push that passed as out of scope is left for a person" {
