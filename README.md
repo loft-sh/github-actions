@@ -242,6 +242,18 @@ backport link sweep and performs no mutation.
 
 See [select-backport-source-prs README](./.github/actions/select-backport-source-prs/README.md) for inputs, outputs, and tests.
 
+### Backport Labels for CI Pull Requests
+
+Adds one `backport-to-*` label per active release line to a CI pull request into
+the default branch, so the backport workflow opens the release-branch PRs when
+it merges. Active lines come from the docs lifecycle JSON, and only lines whose
+release branch exists are labelled. Never fails the pull request on an expected
+miss.
+
+**Location:** `.github/actions/backport-ci-labels`
+
+See [backport-ci-labels README](./.github/actions/backport-ci-labels/README.md) for the rules, inputs, outputs, and tests.
+
 ### Backport Fix Imports Action
 
 Repairs Go module paths on a backport branch whose target release line is on an older module major than its source, for example a v5 `main` backported to a v4 release branch. Rewrites the import paths of modules the repository owns, moves files added under a source-only staging directory, resolves conflict hunks made only of import lines, and pushes one fix commit. Conflicts in real code are left for the assignee, listed in a sticky PR comment. Wired into [`backport.yaml`](./docs/workflows/backport.md) behind `fix-imports`; advisory, never fails the job.
