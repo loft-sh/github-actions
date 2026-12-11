@@ -26,6 +26,7 @@ class FakeAPI:
     repo = 'org/repo'
     def __init__(self):
         self.pull = {1: pr(1, B, True), 2: pr(2, C)}
+        self.recent = []
         self.calls = []
         self.comparisons = {'/compare/%s...%s' % (commit, A): 'behind' for commit in (B, C)}
     def get(self, path):
@@ -37,6 +38,7 @@ class FakeAPI:
             commit = path.split('/')[2]
             return [self.pull[1]] if commit == B else [self.pull[2], self.pull[1]]
         if path.startswith('/pulls/'): return self.pull[int(path.split('/')[-1])]
+        if path.startswith('/pulls?'): return self.recent
         raise AssertionError(path)
 
 @pytest.fixture(autouse=True)
@@ -450,3 +452,104 @@ def test_api_retries_incomplete_response_body(monkeypatch):
     assert r.API('token', 'org/repo').get('') == {'ok': True}
     assert opener.open.call_count == 2
     assert sleeps == [1]
+
+
+class LaggingAPI(FakeAPI):
+    """GitHub has not linked any pushed commit to its PR yet (DEVOPS-2221)."""
+    def get(self, path):
+        if path.startswith('/commits/'):
+            self.calls.append(path)
+            return []
+        return super().get(path)
+
+def listed(number, commit, merged=True, base='main'):
+    return {'number': number, 'merge_commit_sha': commit, 'merged_at': '2026-12-02T16:38:03Z' if merged else None,
+            'base': {'ref': base}}
+
+def test_lagging_association_is_recovered_from_merged_pr_list(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(r.time, 'sleep', sleeps.append)
+    api, unassociated, recovered = LaggingAPI(), [], {}
+    api.recent = [listed(7, A), listed(2, C), listed(1, B)]
+    events = r.resolve(api, push(), 'push', unassociated=unassociated, recovered=recovered)
+    assert [e['number'] for e in events] == [1, 2]
+    assert unassociated == [] and recovered == {1: B, 2: C}
+    # Found on the first round, so no retry wait.
+    assert sleeps == []
+    listing = [c for c in api.calls if c.startswith('/pulls?')]
+    assert listing == ['/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100']
+
+def test_merged_pr_list_skips_unmerged_other_base_and_unpushed(monkeypatch):
+    monkeypatch.setattr(r.time, 'sleep', lambda _: None)
+    api, unassociated, recovered = LaggingAPI(), [], {}
+    api.recent = [listed(1, B, merged=False), listed(2, C, base='release-1.0'), listed(3, A), 'junk', listed(0, B)]
+    assert r.resolve(api, push(), 'push', unassociated=unassociated, recovered=recovered) == []
+    assert unassociated == [B, C] and recovered == {}
+
+def test_direct_commit_still_waits_while_lagging_pr_is_recovered(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(r.time, 'sleep', sleeps.append)
+    api, unassociated, recovered = LaggingAPI(), [], {}
+    api.recent = [listed(2, C)]
+    assert [e['number'] for e in r.resolve(api, push(), 'push', unassociated=unassociated, recovered=recovered)] == [2]
+    assert unassociated == [B] and recovered == {2: C}
+    assert sleeps == [2, 4, 8, 16]
+    # The list is read once per round, and C leaves the retry batch once found.
+    assert len([c for c in api.calls if c.startswith('/pulls?')]) == 5
+    assert len([c for c in api.calls if c.startswith('/commits/%s/' % C)]) == 1
+
+def test_merged_pr_list_is_read_only_for_unlinked_commits(monkeypatch):
+    monkeypatch.setattr(r.time, 'sleep', lambda _: None)
+    api = FakeAPI()
+    assert [e['number'] for e in r.resolve(api, push(), 'push')] == [1, 2]
+    assert not any(c.startswith('/pulls?') for c in api.calls)
+
+def test_default_branch_is_quoted_in_merged_pr_list_query():
+    api = LaggingAPI()
+    assert r.recently_merged(api, 'release/1.0', [B]) == {}
+    assert api.calls[-1] == '/pulls?state=closed&base=release%2F1.0&sort=updated&direction=desc&per_page=100'
+
+@pytest.mark.parametrize('response', [{'items': []}, [listed(n, B) for n in range(1, 102)]])
+def test_invalid_merged_pr_list_rejected(response):
+    api = LaggingAPI(); api.recent = response
+    with pytest.raises(r.Reject): r.recently_merged(api, 'main', [B])
+
+@pytest.mark.parametrize('field,value', [('merged', False), ('merge_commit_sha', A), ('base', {'ref': 'other', 'repo': {'full_name': 'org/repo'}})])
+def test_listed_merge_that_github_does_not_confirm_fails_visibly(monkeypatch, field, value):
+    monkeypatch.setattr(r.time, 'sleep', lambda _: None)
+    api = LaggingAPI()
+    api.recent = [listed(2, C), listed(1, B)]
+    api.pull[2][field] = value
+    with pytest.raises(RuntimeError, match=r'#2 lists pushed commit c{40} .* Rerun this workflow'):
+        r.resolve(api, push(), 'push')
+
+def run_main(tmp_path, monkeypatch, api):
+    event_file = tmp_path / 'payload.json'; event_file.write_text(json.dumps(push()))
+    monkeypatch.setenv('GITHUB_EVENT_PATH', str(event_file))
+    monkeypatch.setenv('GITHUB_OUTPUT', str(tmp_path / 'out'))
+    monkeypatch.setenv('RUNNER_TEMP', str(tmp_path))
+    monkeypatch.setenv('GITHUB_REPOSITORY', 'org/repo')
+    monkeypatch.setenv('INPUT_GITHUB_TOKEN', 'unused')
+    monkeypatch.setenv('GITHUB_EVENT_NAME', 'push')
+    monkeypatch.delenv('INPUT_EVENT_JSON', raising=False)
+    monkeypatch.setattr(r.time, 'sleep', lambda _: None)
+    monkeypatch.setattr(r, 'API', lambda *args: api)
+    return r.main()
+
+def test_recovered_pr_runs_and_is_reported_after_outputs(tmp_path, monkeypatch, capsys):
+    api = LaggingAPI(); api.recent = [listed(2, C)]
+    assert run_main(tmp_path, monkeypatch, api) == 0
+    output = (tmp_path / 'out').read_text()
+    events = json.loads(output.split('events-json<<', 1)[1].split('\n')[1])
+    assert [e['number'] for e in events] == [2]
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith('::notice::') and '#2' in out[0] and C in out[0]
+    assert out[1].startswith('::warning::') and B in out[1] and C not in out[1]
+
+def test_unconfirmed_listed_merge_fails_the_run(tmp_path, monkeypatch, capsys):
+    api = LaggingAPI(); api.recent = [listed(2, C)]
+    api.pull[2]['merged'] = False
+    assert run_main(tmp_path, monkeypatch, api) == 1
+    assert not (tmp_path / 'out').exists()
+    err = capsys.readouterr().err
+    assert err.startswith('::error::') and '#2' in err and 'Rerun this workflow' in err

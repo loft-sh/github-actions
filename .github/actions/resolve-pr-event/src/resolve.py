@@ -110,12 +110,37 @@ def merged_pr(pr, number, repo, default):
             pr.get('state') == 'closed' and sha(pr.get('merge_commit_sha')) and
             same((base.get('repo') or {}).get('full_name'), repo) and base.get('ref') == default)
 
-def associated_numbers(api, commits):
-    """Return PRs merged by pushed commits, and the commits GitHub lists no PR for.
+def recently_merged(api, default, commits):
+    """Map pushed commits to the PRs that the merged PR list names as their merge commit.
 
-    GitHub can list a merge commit's PR a few seconds after the push. Empty
-    lookups are retried as one batch, so the wait does not grow with the number
-    of direct commits in a push.
+    GitHub links a merge commit to its PR asynchronously, and the link can
+    still be missing when the push run asks for it (DEVOPS-2221: none within
+    eight seconds). A PR records its merge commit when it merges, so the most
+    recently updated closed PRs into the default branch find that merge
+    without the link. One request covers every commit still missing.
+    """
+    listing = api.get('/pulls?state=closed&base=%s&sort=updated&direction=desc&per_page=100'
+                      % urllib.parse.quote(default, safe=''))
+    if not isinstance(listing, list) or len(listing) > 100:
+        raise Reject('invalid pull request list response')
+    found = {}
+    for candidate in listing:
+        if not isinstance(candidate, dict):
+            continue
+        number, commit = candidate.get('number'), candidate.get('merge_commit_sha')
+        if (positive(number) and candidate.get('merged_at') and commit in commits and
+                (candidate.get('base') or {}).get('ref') == default):
+            found[commit] = number
+    return found
+
+def associated_numbers(api, commits, default=None, recovered=None):
+    """Return PRs merged by pushed commits, and the commits no PR merged.
+
+    GitHub can list a merge commit's PR well after the push. Commits without
+    a linked PR are looked up in the merged PR list, then retried as one
+    batch, so the wait does not grow with the number of direct commits in a
+    push. PRs found only through the list are recorded in recovered, keyed
+    by number, with their merge commit.
     """
     numbers, pending = set(), list(commits)
     for delay in (0,) + RETRY_DELAYS:
@@ -130,6 +155,13 @@ def associated_numbers(api, commits):
                 number = candidate.get('number') if isinstance(candidate, dict) else None
                 if positive(number) and candidate.get('merge_commit_sha') == commit:
                     numbers.add(number)
+        if missing and default is not None:
+            merged = recently_merged(api, default, missing)
+            for commit, number in merged.items():
+                numbers.add(number)
+                if recovered is not None:
+                    recovered[number] = commit
+            missing = [commit for commit in missing if commit not in merged]
         pending = missing
         if not pending:
             break
@@ -137,11 +169,19 @@ def associated_numbers(api, commits):
 
 def unassociated_warning(commits):
     shown = ', '.join(commits[:10]) + (', and %d more' % (len(commits) - 10) if len(commits) > 10 else '')
-    return ('No pull request is associated with %d pushed commit(s) after retries: %s. A direct push needs no backport. '
+    return ('No merged pull request lists %d pushed commit(s) as its merge commit after retries: %s. A direct push needs no backport. '
             'If one of these commits merged a pull request, remove and re-add its backport-to- label to start the backport.'
             % (len(commits), shown))
 
-def resolve(api, payload, event_name, source_workflow='', requested_number=None, unassociated=None):
+def recovered_notice(number, commit):
+    return ('GitHub had not linked commit %s to a pull request yet; pull request #%d lists it as its merge commit, '
+            'so its backport runs.' % (commit, number))
+
+def unconfirmed_merge_error(number, commit, default):
+    return ('pull request #%d lists pushed commit %s as its merge commit, but GitHub does not return it as merged into %s '
+            'by that commit. Rerun this workflow to start the backport.' % (number, commit, default))
+
+def resolve(api, payload, event_name, source_workflow='', requested_number=None, unassociated=None, recovered=None):
     if not isinstance(payload, dict):
         raise Reject('invalid event')
     repo, default, ref = trusted_context(api, payload, event_name)
@@ -182,10 +222,11 @@ def resolve(api, payload, event_name, source_workflow='', requested_number=None,
     # Push restoration rechecks one selected PR and its default-branch ancestry.
     # Only selection needs to discover PRs across the full pushed commit range.
     numbers = {requested_number} if event_name == 'push' and requested_number is not None else set()
+    listed = {} if recovered is None else recovered
     if commits:
         # A commit with no PR, such as a direct or bot push, must not drop the
         # PRs merged in the same push. The caller reports it after the outputs.
-        found, missing = associated_numbers(api, commits)
+        found, missing = associated_numbers(api, commits, default, listed)
         numbers |= found
         if unassociated is not None:
             unassociated.extend(missing)
@@ -197,9 +238,12 @@ def resolve(api, payload, event_name, source_workflow='', requested_number=None,
     events = []
     for number in sorted(numbers):
         pr = api.get('/pulls/%d' % number)
-        if not isinstance(pr, dict) or not merged_pr(pr, number, api.repo, default):
-            continue
-        if commits and pr['merge_commit_sha'] not in commits:
+        if (not isinstance(pr, dict) or not merged_pr(pr, number, api.repo, default) or
+                (commits and pr['merge_commit_sha'] not in commits)):
+            # The merged PR list named this PR as the merge of a pushed commit.
+            # Skipping it would drop its backport without a trace, so fail.
+            if number in listed:
+                raise RuntimeError(unconfirmed_merge_error(number, listed[number], default))
             continue
         if event_name == 'workflow_run' and (signal_sha not in (pr['merge_commit_sha'], (pr.get('head') or {}).get('sha')) or
                                             (pr.get('head') or {}).get('ref') != run['head_branch'] or
@@ -279,10 +323,10 @@ def main():
             number = requested.get('number') if isinstance(requested, dict) else None
             if not positive(number):
                 raise Reject('invalid restored pull request number')
-        unassociated = []
+        unassociated, recovered = [], {}
         events = resolve(API(os.environ['INPUT_GITHUB_TOKEN'], repository), payload,
                          os.environ.get('GITHUB_EVENT_NAME', ''), os.environ.get('INPUT_SOURCE_WORKFLOW', ''),
-                         requested_number=number, unassociated=unassociated)
+                         requested_number=number, unassociated=unassociated, recovered=recovered)
         if restored:
             matches = [event for event in events if event['number'] == number]
             supplied_pr = requested.get('pull_request') if isinstance(requested, dict) else None
@@ -296,6 +340,8 @@ def main():
                 raise Reject('restored event does not match authoritative event')
             events = matches
         write_outputs(events)
+        for pr_number, commit in sorted(recovered.items()):
+            print('::notice::' + recovered_notice(pr_number, commit))
         if unassociated:
             print('::warning::' + unassociated_warning(unassociated))
     except Reject as exc:
