@@ -1,0 +1,75 @@
+name: 'Backport labels for CI pull requests'
+description: "Add one backport-to-* label per active release line to a CI pull request into the default branch, so the backport workflow opens the release-branch PRs when it merges. Reads the active lines from the docs lifecycle JSON and labels only lines whose release branch exists. Never fails the pull request on an expected miss."
+
+inputs:
+  pr-number:
+    description: "Number of the pull request to label, e.g. github.event.pull_request.number."
+    required: true
+  label-pattern:
+    description: "Backport label for one release line, with {version} for <major>.<minor>. The branch is the label without its backport-to- prefix. loft-enterprise uses backport-to-release-{version}, vcluster-pro backport-to-v{version}, the same patterns as linear-webhook-service."
+    required: true
+  lifecycle-url:
+    description: "Docs lifecycle JSON for the repository's product: https://www.vcluster.com/docs/api/lifecycle/platform.json for loft-enterprise, https://www.vcluster.com/docs/api/lifecycle/vcluster.json for vcluster-pro."
+    required: true
+  paths:
+    description: "Comma or newline separated path prefixes. A pull request changing a file under one of them is a CI pull request, whatever its title."
+    required: false
+    default: ".github/,e2e/setup/"
+  ignore-authors:
+    description: "Comma or newline separated logins whose pull requests are skipped. Renovate and Dependabot open their own release-branch pull requests."
+    required: false
+    default: "renovate[bot],dependabot[bot]"
+  opt-out-label:
+    description: "Label that turns the job off for one pull request. Empty disables the opt-out."
+    required: false
+    default: "skip-auto-backport"
+  include-eos:
+    description: "\"true\" to also label security-only (eos) lines. Off by default: those lines take only the fixes their release owners pick."
+    required: false
+    default: "false"
+  dry-run:
+    description: "\"true\" to read everything and log the labels it would add without adding them."
+    required: false
+    default: "false"
+  repository:
+    description: "Repository of the pull request, in owner/repo form."
+    required: false
+    default: ${{ github.repository }}
+  github-token:
+    description: "Token with pull-requests: write and contents: read on the repository."
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  ci-pr:
+    description: "\"true\" when the pull request is a CI pull request into the default branch."
+    value: ${{ steps.label.outputs.ci-pr }}
+  labels:
+    description: "JSON array of the backport labels the pull request should carry. Empty when it is not a CI pull request or the lines could not be read."
+    value: ${{ steps.label.outputs.labels }}
+  added:
+    description: "JSON array of the labels this run added. Empty on a re-run, a dry run, or a skip."
+    value: ${{ steps.label.outputs.added }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Add backport labels
+      id: label
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        INPUT_REPOSITORY: ${{ inputs.repository }}
+        INPUT_PR_NUMBER: ${{ inputs.pr-number }}
+        INPUT_LABEL_PATTERN: ${{ inputs.label-pattern }}
+        INPUT_LIFECYCLE_URL: ${{ inputs.lifecycle-url }}
+        INPUT_PATHS: ${{ inputs.paths }}
+        INPUT_IGNORE_AUTHORS: ${{ inputs.ignore-authors }}
+        INPUT_OPT_OUT_LABEL: ${{ inputs.opt-out-label }}
+        INPUT_INCLUDE_EOS: ${{ inputs.include-eos }}
+        INPUT_DRY_RUN: ${{ inputs.dry-run }}
+      run: bash "${{ github.action_path }}/src/backport-ci-labels.sh"
+
+branding:
+  icon: 'tag'
+  color: 'orange'
