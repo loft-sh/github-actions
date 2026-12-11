@@ -38,7 +38,9 @@ class FakeAPI:
             commit = path.split('/')[2]
             return [self.pull[1]] if commit == B else [self.pull[2], self.pull[1]]
         if path.startswith('/pulls/'): return self.pull[int(path.split('/')[-1])]
-        if path.startswith('/pulls?'): return self.recent
+        if path.startswith('/pulls?'):
+            if isinstance(self.recent, Exception): raise self.recent
+            return self.recent
         raise AssertionError(path)
 
 @pytest.fixture(autouse=True)
@@ -477,7 +479,7 @@ def test_lagging_association_is_recovered_from_merged_pr_list(monkeypatch):
     # Found on the first round, so no retry wait.
     assert sleeps == []
     listing = [c for c in api.calls if c.startswith('/pulls?')]
-    assert listing == ['/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100']
+    assert listing == ['/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=30']
 
 def test_merged_pr_list_skips_unmerged_other_base_and_unpushed(monkeypatch):
     monkeypatch.setattr(r.time, 'sleep', lambda _: None)
@@ -507,12 +509,23 @@ def test_merged_pr_list_is_read_only_for_unlinked_commits(monkeypatch):
 def test_default_branch_is_quoted_in_merged_pr_list_query():
     api = LaggingAPI()
     assert r.recently_merged(api, 'release/1.0', [B]) == {}
-    assert api.calls[-1] == '/pulls?state=closed&base=release%2F1.0&sort=updated&direction=desc&per_page=100'
+    assert api.calls[-1] == '/pulls?state=closed&base=release%2F1.0&sort=updated&direction=desc&per_page=30'
 
-@pytest.mark.parametrize('response', [{'items': []}, [listed(n, B) for n in range(1, 102)]])
-def test_invalid_merged_pr_list_rejected(response):
+@pytest.mark.parametrize('response', [{'items': []}, [listed(n, B) for n in range(1, 32)],
+                                      r.Reject('API response too large')])
+def test_unusable_merged_pr_list_falls_back_to_retries(response, capsys):
     api = LaggingAPI(); api.recent = response
-    with pytest.raises(r.Reject): r.recently_merged(api, 'main', [B])
+    assert r.recently_merged(api, 'main', [B]) == {}
+    out = capsys.readouterr().out
+    assert out.startswith('::warning::Merged pull request list unavailable') and 'retries' in out
+
+def test_unusable_merged_pr_list_keeps_prs_found_by_association(monkeypatch, capsys):
+    monkeypatch.setattr(r.time, 'sleep', lambda _: None)
+    api, unassociated = DirectCommitAPI(), []
+    api.recent = r.Reject('API response too large')
+    assert [e['number'] for e in r.resolve(api, push(), 'push', unassociated=unassociated)] == [2]
+    assert unassociated == [B]
+    assert '::warning::Merged pull request list unavailable' in capsys.readouterr().out
 
 @pytest.mark.parametrize('field,value', [('merged', False), ('merge_commit_sha', A), ('base', {'ref': 'other', 'repo': {'full_name': 'org/repo'}})])
 def test_listed_merge_that_github_does_not_confirm_fails_visibly(monkeypatch, field, value):
@@ -553,3 +566,61 @@ def test_unconfirmed_listed_merge_fails_the_run(tmp_path, monkeypatch, capsys):
     assert not (tmp_path / 'out').exists()
     err = capsys.readouterr().err
     assert err.startswith('::error::') and '#2' in err and 'Rerun this workflow' in err
+
+def test_commit_linked_only_to_another_pr_is_looked_up_without_waiting(monkeypatch):
+    """A stacked PR: GitHub links the merge commit to the open PR above it, not yet to the merged one."""
+    D = 'd' * 40
+    class StackedAPI(FakeAPI):
+        def get(self, path):
+            if path.startswith('/commits/%s/' % C):
+                self.calls.append(path)
+                return [{'number': 5, 'merge_commit_sha': D}]
+            return super().get(path)
+    sleeps = []
+    monkeypatch.setattr(r.time, 'sleep', sleeps.append)
+    api, unassociated, recovered = StackedAPI(), [], {}
+    api.recent = [listed(2, C)]
+    assert [e['number'] for e in r.resolve(api, push(), 'push', unassociated=unassociated, recovered=recovered)] == [1, 2]
+    assert unassociated == [] and recovered == {2: C} and sleeps == []
+    assert '/pulls/5' not in api.calls
+
+def test_two_prs_listing_one_merge_commit_are_both_checked(monkeypatch):
+    monkeypatch.setattr(r.time, 'sleep', lambda _: None)
+    api, recovered = LaggingAPI(), {}
+    api.pull[3] = pr(3, C)
+    api.recent = [listed(2, C), listed(3, C), listed(1, B)]
+    assert [e['number'] for e in r.resolve(api, push(), 'push', recovered=recovered)] == [1, 2, 3]
+    assert recovered == {1: B, 2: C, 3: C}
+
+def test_listed_merge_confirmed_on_a_later_read_runs(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(r.time, 'sleep', sleeps.append)
+    class SettlingAPI(LaggingAPI):
+        reads = 0
+        def get(self, path):
+            if path == '/pulls/2':
+                self.reads += 1
+                return dict(self.pull[2], merged=self.reads > 2)
+            return super().get(path)
+    api, recovered = SettlingAPI(), {}
+    api.recent = [listed(2, C), listed(1, B)]
+    assert [e['number'] for e in r.resolve(api, push(), 'push', recovered=recovered)] == [1, 2]
+    assert recovered == {1: B, 2: C} and api.reads == 3 and sleeps == [2, 4]
+
+def test_unconfirmed_listed_merge_is_reread_before_failing(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(r.time, 'sleep', sleeps.append)
+    api = LaggingAPI(); api.recent = [listed(2, C)]
+    api.pull[2]['merged'] = False
+    with pytest.raises(RuntimeError):
+        r.resolve(api, push(), 'push')
+    assert api.calls.count('/pulls/2') == 4
+    assert sleeps[-3:] == list(r.CONFIRM_DELAYS)
+
+def test_detail_naming_another_pushed_commit_runs_without_a_recovery_notice(monkeypatch):
+    monkeypatch.setattr(r.time, 'sleep', lambda _: None)
+    api, recovered = LaggingAPI(), {}
+    api.pull[2]['merge_commit_sha'] = B
+    api.recent = [listed(2, C)]
+    assert [e['number'] for e in r.resolve(api, push(), 'push', recovered=recovered)] == [2]
+    assert recovered == {}
