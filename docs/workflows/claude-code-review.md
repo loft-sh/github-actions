@@ -11,7 +11,8 @@ separate inventory tracks caller migration.
 
 Claude posts inline findings when it has feedback. The workflow disables
 progress comments so Claude Code authenticates to Git before any private ref
-fetch.
+fetch. It fetches Git history so Claude can use a three-dot diff of the event's
+base and head commits, including when the base branch has advanced.
 
 ## Usage
 

@@ -39,16 +39,17 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
-          fetch-depth: 1
+          # A three-dot diff needs the common ancestor of the PR base and head.
+          fetch-depth: 0
           persist-credentials: false
 
-      - name: Restore CLAUDE.md from base branch
+      - name: Restore CLAUDE.md from the PR base
         env:
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           # Prevent prompt injection via CLAUDE.md in PR head.
-          # Restore the base-branch version; delete if it doesn't exist there.
-          git show "origin/${BASE_REF}:CLAUDE.md" > CLAUDE.md 2>/dev/null || rm -f CLAUDE.md
+          # Restore the base version; delete if it doesn't exist there.
+          git show "${BASE_SHA}:CLAUDE.md" > CLAUDE.md 2>/dev/null || rm -f CLAUDE.md
 
       - name: Claude Code Review
         uses: anthropics/claude-code-action@8cf3482550831fb35a4fc3fbf7ca139cf8028b4c # v1
@@ -60,6 +61,7 @@ jobs:
           track_progress: false
           prompt: |
             Review PR #${{ github.event.pull_request.number }} in ${{ github.repository }}.
+            Read the PR patch with `git diff ${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}`.
 
             Focus on: bugs, security issues, performance problems.
             Skip: style nitpicks, minor suggestions, praise.

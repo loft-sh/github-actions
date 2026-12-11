@@ -123,6 +123,16 @@ def test_review_does_not_force_tag_mode_before_private_git_auth():
     assert 'mcp__github_inline_comment__create_inline_comment' in review
 
 
+def test_review_diffs_the_event_commits_with_merge_base_history():
+    review = jobs('claude-code-review.yaml')['claude-review']
+    base = '${{ github.event.pull_request.base.sha }}'
+    head = '${{ github.event.pull_request.head.sha }}'
+    assert f'ref: {head}' in review
+    assert 'fetch-depth: 0' in review
+    assert f'BASE_SHA: {base}' in review
+    assert f'git diff {base}...{head}' in review
+
+
 @pytest.mark.parametrize('head,sender_type,sender_id,expected', [
     ('loft-sh/repo', 'User', 42, True),
     ('loft-sh/repo', 'Bot', 29139614, True),  # renovate[bot]
