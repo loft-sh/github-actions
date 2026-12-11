@@ -1,3 +1,4 @@
+# Changes to this workflow advance claude-code-review/v1 after merge.
 name: Claude Code Review
 
 on:

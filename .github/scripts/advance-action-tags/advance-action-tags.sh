@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Advance existing action major tags to a merged PR commit. This script is
-# invoked by the post-merge workflow with a full checkout and GH_TOKEN.
+# Advance existing action and reusable workflow major tags to a merged PR
+# commit. The post-merge workflow provides a full checkout and GH_TOKEN.
 
 fail() {
   echo "::error::$*" >&2
@@ -101,19 +101,28 @@ declare -A workflow_actions=(
   ["flake-autopilot-merged.yaml"]=flake-autopilot
   ["flake-autopilot-refresh.yaml"]=flake-autopilot
 )
+declare -A standalone_workflow_tags=(
+  ["claude-code-review.yaml"]=claude-code-review
+)
 
 declare -A changed_actions=()
+declare -A changed_workflows=()
 while IFS= read -r path; do
   [[ -n "$path" ]] || continue
   if [[ "$path" =~ ^\.github/actions/([^/]+)/ ]]; then
     changed_actions["${BASH_REMATCH[1]}"]=1
-  elif [[ "$path" =~ ^\.github/workflows/([^/]+)$ && -n "${workflow_actions[${BASH_REMATCH[1]}]:-}" ]]; then
-    changed_actions["${workflow_actions[${BASH_REMATCH[1]}]}"]=1
+  elif [[ "$path" =~ ^\.github/workflows/([^/]+)$ ]]; then
+    workflow_file=${BASH_REMATCH[1]}
+    if [[ -n "${workflow_actions[$workflow_file]:-}" ]]; then
+      changed_actions["${workflow_actions[$workflow_file]}"]=1
+    elif [[ -n "${standalone_workflow_tags[$workflow_file]:-}" ]]; then
+      changed_workflows["${standalone_workflow_tags[$workflow_file]}"]=$path
+    fi
   fi
 done < <(jq -r '.[][] | [.filename, .previous_filename] | .[]? | select(type == "string")' <<< "$files_json")
 
-if [[ ${#changed_actions[@]} -eq 0 ]]; then
-  echo "No action directories changed in PR #$pr_number; no tags to advance."
+if [[ ${#changed_actions[@]} -eq 0 && ${#changed_workflows[@]} -eq 0 ]]; then
+  echo "No tagged actions or workflows changed in PR #$pr_number; no tags to advance."
   exit 0
 fi
 
@@ -125,6 +134,10 @@ fi
 git_authenticated fetch --quiet --force --prune origin main '+refs/tags/*:refs/tags/*' || fail "Could not fetch origin/main and action tags"
 git cat-file -e "$merge_sha^{commit}" 2>/dev/null || fail "Merge commit $merge_sha is unavailable in this checkout"
 git merge-base --is-ancestor "$merge_sha" origin/main || fail "Merge commit $merge_sha is not an ancestor of origin/main"
+
+for path in "${changed_workflows[@]}"; do
+  git cat-file -e "$merge_sha:$path" 2>/dev/null || fail "Changed workflow $path is missing at merge commit $merge_sha; tag target is unclear"
+done
 
 # Actions also load files from other directories by relative path:
 # release-summary imports ../release-lib, and semver-validation runs
@@ -199,9 +212,8 @@ declare -a tags_to_move=()
 declare -a release_tags=()
 declare -A old_shas=()
 declare -A old_ref_oids=()
-# The walk above checked every action here: each has an action.yml at the
-# merge commit.
-for action in "${!changed_actions[@]}"; do
+# Action and workflow release targets were validated above.
+for action in "${!changed_actions[@]}" "${!changed_workflows[@]}"; do
   best_version=0
   best_tag=""
   while IFS= read -r tag; do
