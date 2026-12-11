@@ -100,7 +100,8 @@ class BotLoginTest(unittest.TestCase):
     def test_a_search_hit_is_the_bots_only_on_its_exact_login(self):
         pass
         light = lambda login: known_issues.pr_light({"number": 1, "user": {"login": login}, "state": "open", "html_url": "u", "title": "t"}, set())  # noqa: E731
-        self.assertEqual([light(login)["bot"] for login in ("vcluster-qa-bot[bot]", "app/vcluster-qa-bot", "vcluster-qa-bot-fan", "anvesh-loft")], [True, True, False, False])
+        self.assertEqual([light(login)["bot"] for login in ("vcluster-qa-bot[bot]", "app/vcluster-qa-bot", "vcluster-qa-bot", "vcluster-qa-bot-fan", "anvesh-loft")], [True, True, False, False, False],
+                         "the bare name is a different GitHub login, not the app")
 
 
 class LinearClientTest(unittest.TestCase):

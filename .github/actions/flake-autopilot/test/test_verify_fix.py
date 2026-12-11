@@ -688,6 +688,7 @@ class SkipTest(unittest.TestCase):
         self.assertEqual(skip_reason(REPO, dict(PR, author="anvesh-loft")), "PR #42 is by anvesh-loft, not the bot", "a person's PR on the bot's prefix is not verified")
         self.assertEqual(skip_reason(REPO, dict(PR, author="vcluster-qa-bot-fan")), "PR #42 is by vcluster-qa-bot-fan, not the bot", "a login that contains the app name is not the app")
         self.assertIsNone(skip_reason(REPO, dict(PR, author="app/vcluster-qa-bot")), "the login as gh pr view spells it")
+        self.assertEqual(skip_reason(REPO, dict(PR, author="vcluster-qa-bot")), "PR #42 is by vcluster-qa-bot, not the bot", "the bare name is a different GitHub login")
 
 
 class VerifyMainTest(unittest.TestCase):

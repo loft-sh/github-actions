@@ -260,6 +260,7 @@ class ScriptTest(unittest.TestCase):
     def test_the_bot_is_known_by_its_exact_login_in_both_spellings(self):
         self.assertTrue(agent_result.bot_draft({**FACTS, "author": {"login": "app/vcluster-qa-bot"}}), "the login as gh pr view spells it")
         self.assertFalse(agent_result.bot_draft({**FACTS, "author": {"login": "vcluster-qa-bot-fan"}}), "a login that contains the app name is not the app")
+        self.assertFalse(agent_result.bot_draft({**FACTS, "author": {"login": "vcluster-qa-bot"}}), "the bare name is a different GitHub login")
 
     def test_a_refused_label_keeps_the_pr_number_from_the_verification(self):
         """The verification starts from the PR number this step outputs: a PR the label step refused must not reach it."""
