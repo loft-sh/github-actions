@@ -116,6 +116,13 @@ def test_review_forwards_optional_model_to_claude_code():
     assert re.search(r'with:\n\s+model: \S+', smoke)
 
 
+def test_review_does_not_force_tag_mode_before_private_git_auth():
+    review = jobs('claude-code-review.yaml')['claude-review']
+    assert 'persist-credentials: false' in review
+    assert 'track_progress: false' in review
+    assert 'mcp__github_inline_comment__create_inline_comment' in review
+
+
 @pytest.mark.parametrize('head,sender_type,sender_id,expected', [
     ('loft-sh/repo', 'User', 42, True),
     ('loft-sh/repo', 'Bot', 29139614, True),  # renovate[bot]
