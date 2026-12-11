@@ -10,7 +10,10 @@ permissions: {}
 
 jobs:
   claude-review:
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    # Claude Code accepts human actors and the explicitly allowed renovate[bot] (29139614).
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.sender.type == 'User' || github.event.sender.id == 29139614)
     permissions:
       contents: read
       pull-requests: write
@@ -29,8 +32,8 @@ jobs:
       - name: Check claude-code-review result
         env:
           RESULT: ${{ needs.claude-review.result }}
-        # The workflow reviews same-repo PRs and skips fork PRs. Failure
-        # indicates a genuine workflow bug.
+        # Fork PRs and unsupported actors skip the smoke review. An eligible
+        # review must still succeed.
         run: |
           echo "claude-code-review result=$RESULT"
           if [ "$RESULT" != "success" ] && [ "$RESULT" != "skipped" ]; then

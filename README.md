@@ -1468,7 +1468,7 @@ workflow that triggers on PRs when the workflow file changes:
 - `test-cleanup-backport-branches.yaml` - calls `cleanup-backport-branches.yaml` with `dry-run: true`
 - `test-conflict-check.yaml` - runs the `conflict-check` action's bats suite, smoke-tests the action on a clean
   checkout and on a tracked Dockerfile with markers, and calls `conflict-check.yaml` asserting success or skipped
-- `test-claude-code-review.yaml` - calls `claude-code-review.yaml` with an explicit `model` to validate the workflow is callable and the input is forwarded
+- `test-claude-code-review.yaml` - calls `claude-code-review.yaml` with an explicit `model` on same-repo PR events from humans or Renovate
 - `test-claude.yaml` - calls `claude.yaml` and asserts `skipped` (no `@claude` comment event)
 - `test-notify-release.yaml` - calls `notify-release.yaml` with dummy inputs to validate the contract
 
