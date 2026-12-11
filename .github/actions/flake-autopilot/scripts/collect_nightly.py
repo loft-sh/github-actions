@@ -107,20 +107,24 @@ TRANSIENT = re.compile(rb"HTTP 5\d\d|timed? ?out|connection reset|unexpected EOF
 RETRY_SLEEP = time.sleep
 
 
+def retried(call, attempts=3):
+    """`call()` again after a brief server or network error, twice at most; any other error raises at once."""
+    for attempt in range(attempts):
+        try:
+            return call()
+        except subprocess.CalledProcessError as e:
+            err = e.stderr if isinstance(e.stderr, bytes) else str(e.stderr or "").encode()
+            if attempt == attempts - 1 or not TRANSIENT.search(err):
+                raise
+            RETRY_SLEEP(2 * (attempt + 1))
+
+
 def gh_api(path, binary=False):
-    """One GitHub API read; a brief server or network error is retried twice, any other error raises at once."""
+    """One GitHub API read, through `retried`."""
     # Raw responses may contain ANSI (Ginkgo logs) or arbitrary archive bytes.
     # Capture them for parsing; never render them directly to the terminal.
     cmd = ["gh", "api"] + (["--allow-escape-sequences"] if binary else []) + [path]
-    for attempt in range(3):
-        try:
-            out = subprocess.run(cmd, check=True, capture_output=True)
-            break
-        except subprocess.CalledProcessError as e:
-            err = e.stderr if isinstance(e.stderr, bytes) else str(e.stderr or "").encode()
-            if attempt == 2 or not TRANSIENT.search(err):
-                raise
-            RETRY_SLEEP(2 * (attempt + 1))
+    out = retried(lambda: subprocess.run(cmd, check=True, capture_output=True))
     return out.stdout if binary else json.loads(out.stdout)
 
 

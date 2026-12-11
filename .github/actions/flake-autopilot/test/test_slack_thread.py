@@ -102,6 +102,17 @@ def run_main(send, env, tmp, extra=()):
     return code, result, text
 
 
+class RefusedPrTest(unittest.TestCase):
+    def test_a_pr_the_label_step_refused_is_flagged_and_never_promised(self):
+        a = {"label": "feature: a", "result": {"classification": "flaky", "action_taken": "pr", "pr_url": f"https://github.com/{REPO}/pull/42", "pr_accepted": False,
+                                              "pr_rejected": "not the bot's open draft on its branch", "reason": "x", "escalated": False}}
+        kind, text = slack_thread.group_verdict(a, {}, REPO)
+        self.assertEqual(kind, "attention")
+        self.assertEqual(text, f"• *a* → fix claimed in <https://github.com/{REPO}/pull/42|PR #42>, not the bot's open draft on its branch, so it was not verified. A person should look")
+        a["result"]["pr_accepted"] = True
+        self.assertEqual(slack_thread.group_verdict(a, {}, REPO)[0], "pending", "an accepted PR is still being verified")
+
+
 class NightlyRunTest(unittest.TestCase):
     def test_the_bot_s_first_line_names_the_run_and_any_run_link_is_the_fallback(self):
         self.assertEqual(nightly_run(PR["body"]), ("42538087111", RUN))

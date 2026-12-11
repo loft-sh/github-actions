@@ -98,7 +98,7 @@ def part(title, text):
 
 def fix_pr(res, repo):
     """True when the fixer's answer opened a pull request of this repository."""
-    return res.get("action_taken") == "pr" and bool(pr_url_pattern(repo).match(res.get("pr_url") or ""))
+    return res.get("action_taken") == "pr" and bool(pr_url_pattern(repo).match(res.get("pr_url") or "")) and res.get("pr_accepted") is not False
 
 
 def asked(reason):
@@ -139,7 +139,10 @@ def fixer_report(a, ticket_id, repo):
         other = link(m.group(1), url) if m and m.group(1) != ticket_id else ""
         kind = CLASS_WORDS.get(res.get("classification"), "no classification given")
         asks = bool(res.get("escalated")) or bool(REJECTED.search(res.get("reason") or ""))
-        if res.get("action_taken") == "pr":
+        refused = pr_url_pattern(repo).match(res.get("pr_url") or "") if res.get("pr_accepted") is False else None
+        if refused:
+            result = f"the fixer named {link('PR #' + refused.group(1), res['pr_url'])}, {res.get('pr_rejected') or 'refused by the label step'}, so it was not verified"
+        elif res.get("action_taken") == "pr":
             result = "the fixer reported a fix PR, but its link is not usable"
         elif other:
             result = f"{kind}, filed {other}" if res.get("action_taken") == "ticket" else f"already tracked in {other}"

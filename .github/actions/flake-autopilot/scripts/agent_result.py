@@ -11,8 +11,8 @@ import sys
 import tempfile
 
 from collect_nightly import redact, redact_values, write_output
-from known_issues import BOT_LOGIN, stamp_specs, stamped, with_requester
-from select_groups import BOT_BRANCH_PREFIX, names_spec, own_spec_text
+from known_issues import stamp_specs, stamped, with_requester
+from select_groups import BOT_BRANCH_PREFIX, is_bot, names_spec, own_spec_text
 
 CLASSIFICATIONS = {"flaky", "bug", "unclear", "infra"}
 ACTIONS = {"pr", "ticket", "none"}
@@ -63,7 +63,7 @@ def pr_facts(repo, number):
 def bot_draft(facts):
     """True for the bot's own open draft on its branch prefix. The agent may name any PR number, and a person's PR can
     share the prefix, so the branch alone does not say whose PR it is."""
-    return (str(facts.get("headRefName") or "").startswith(BOT_BRANCH_PREFIX) and BOT_LOGIN in ((facts.get("author") or {}).get("login") or "")
+    return (str(facts.get("headRefName") or "").startswith(BOT_BRANCH_PREFIX) and is_bot((facts.get("author") or {}).get("login"))
             and bool(facts.get("isDraft")) and facts.get("state") == "OPEN")
 
 
@@ -196,11 +196,7 @@ def main():
     data = redact_values(data) if data else data
     if data and (load_json(args.nightly).get("latest_run") or {}).get("release"):
         data = release_guard(data)
-    if args.save:
-        with open(args.save, "w") as f:
-            f.write(json.dumps(data, indent=2) if data else redact(result_text))
-
-    pr_number, pr_note, accepted = None, "", True
+    pr_number, pr_note, accepted, rejected = None, "", True, ""
     if data and data["pr_url"] and data["action_taken"] == "pr":
         m = pr_url_pattern(args.repo).match(data["pr_url"])
         if m:
@@ -210,8 +206,9 @@ def main():
                 try:
                     labelled = label_bot_pr(args.repo, pr_number, args.label)
                     pr_note = f"labelled `{args.label}`" if labelled else f"not the bot's open draft on a `{BOT_BRANCH_PREFIX}` branch, left alone"
+                    rejected = "" if labelled else "not the bot's open draft on its branch"
                 except subprocess.CalledProcessError as e:  # the summary and the exit code still come from the answer
-                    pr_note = f"label step failed: {(e.stderr or str(e)).strip()[:200]}"
+                    pr_note, rejected = f"label step failed: {(e.stderr or str(e)).strip()[:200]}", "the label step failed"
                 accepted = labelled
                 requester = str((load_json(args.ticket).get("ticket") or {}).get("requester") or "")
                 if labelled and (args.input or requester):
@@ -222,6 +219,14 @@ def main():
                             pr_note += f", {' and '.join(done)} stamped"
                     except subprocess.CalledProcessError as e:
                         pr_note += f"; stamp failed: {(e.stderr or str(e)).strip()[:200]}"
+
+    if data and pr_number and not args.no_label:
+        data["pr_accepted"] = accepted
+        if not accepted:
+            data["pr_rejected"] = rejected
+    if args.save:
+        with open(args.save, "w") as f:
+            f.write(json.dumps(data, indent=2) if data else redact(result_text))
 
     if args.summary:
         with open(args.summary, "a") as f:

@@ -96,6 +96,13 @@ def fake_api(search, reviews=None, comments=None):
     return api
 
 
+class BotLoginTest(unittest.TestCase):
+    def test_a_search_hit_is_the_bots_only_on_its_exact_login(self):
+        pass
+        light = lambda login: known_issues.pr_light({"number": 1, "user": {"login": login}, "state": "open", "html_url": "u", "title": "t"}, set())  # noqa: E731
+        self.assertEqual([light(login)["bot"] for login in ("vcluster-qa-bot[bot]", "app/vcluster-qa-bot", "vcluster-qa-bot-fan", "anvesh-loft")], [True, True, False, False])
+
+
 class LinearClientTest(unittest.TestCase):
     def test_the_query_spans_every_team_and_state_and_matches_title_or_description(self):
         q = known_issues.ISSUES_QUERY

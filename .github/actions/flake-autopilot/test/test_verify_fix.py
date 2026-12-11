@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -685,6 +686,8 @@ class SkipTest(unittest.TestCase):
         self.assertEqual(skip_reason(REPO, dict(PR, draft=False)), "PR #42 is already out of draft")
         self.assertEqual(skip_reason(REPO, dict(PR, branch="feature/x")), "PR #42 is not on a `flake-fixer/` branch")
         self.assertEqual(skip_reason(REPO, dict(PR, author="anvesh-loft")), "PR #42 is by anvesh-loft, not the bot", "a person's PR on the bot's prefix is not verified")
+        self.assertEqual(skip_reason(REPO, dict(PR, author="vcluster-qa-bot-fan")), "PR #42 is by vcluster-qa-bot-fan, not the bot", "a login that contains the app name is not the app")
+        self.assertIsNone(skip_reason(REPO, dict(PR, author="app/vcluster-qa-bot")), "the login as gh pr view spells it")
 
 
 class VerifyMainTest(unittest.TestCase):
@@ -739,6 +742,32 @@ class VerifyMainTest(unittest.TestCase):
         code, calls, saved, _ = self.main_with([], [], pr=dict(PR, body="Opened by the flake fixer bot.\n\n## Spec\n\nx\n"))
         self.assertEqual((code, saved["verdict"], saved["reason"]), (1, "blocked", verify_fix.NO_SPEC))
         self.assertEqual([c[:2] for c in calls], [("pr", "edit"), ("pr", "comment")], "no feature run was dispatched")
+
+    def test_the_verifiers_reads_survive_one_server_error_each(self):
+        """The PR, its file list and the lint diff are read through rerun_specs.gh, so a first 502 on any of them is tried again."""
+        import collect_nightly
+        import rerun_specs
+        seen, slept = {}, []
+        pr_json = {"html_url": f"https://github.com/{REPO}/pull/42", "head": {"ref": "flake-fixer/x", "sha": "abc", "repo": {"full_name": REPO}}, "base": {"sha": "base"},
+                   "user": {"login": "vcluster-qa-bot[bot]"}, "state": "open", "draft": True, "body": ""}
+
+        def run(cmd, **kw):
+            if cmd[0] == "bash":
+                return subprocess.CompletedProcess(cmd, 0, stdout="flake-lint: clean\n", stderr="")
+            kind = "diff" if cmd[1] == "pr" else ("files" if "/files?" in cmd[2] else "pull")
+            seen[kind] = seen.get(kind, 0) + 1
+            if seen[kind] == 1:
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="HTTP 502 Bad Gateway")
+            body = {"pull": json.dumps(pr_json), "files": json.dumps([{"filename": "e2e/test_deletion.go", "status": "modified"}]), "diff": "diff --git a/e2e/x b/e2e/x\n"}[kind]
+            return subprocess.CompletedProcess(cmd, 0, stdout=body, stderr="")
+        with mock.patch.object(rerun_specs.subprocess, "run", side_effect=run), mock.patch.object(collect_nightly, "RETRY_SLEEP", slept.append):
+            pr = verify_fix.pull_request(REPO, 42)
+            files = verify_fix.pr_files(REPO, 42)
+            lint = verify_fix.lint(REPO, 42, "lint.sh")
+        self.assertEqual((pr["author"], pr["branch"]), ("vcluster-qa-bot[bot]", "flake-fixer/x"))
+        self.assertIn("e2e/test_deletion.go", json.dumps(files))
+        self.assertEqual(lint, (True, ["flake-lint: clean"]))
+        self.assertEqual((seen, slept), ({"pull": 2, "files": 2, "diff": 2}, [2, 2, 2]), "each read failed once and was asked again")
 
     def test_a_crash_before_the_dispatch_tells_the_pr_as_well(self):
         """A brief GitHub error while reading the PR's files used to leave a silent draft: no status line, no comment."""

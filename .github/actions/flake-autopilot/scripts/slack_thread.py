@@ -530,6 +530,8 @@ def group_verdict(answer, teams, repo, states=None):
     tags = team_tags(teams, (a.get("owner_team") or "").upper(), *asked_teams(a.get("reason"), teams), *issue_team)
     if action == "pr" and pr_ok:
         state, number = (states or {}).get(pr_ok.group(1)), link(pr, f"PR #{pr_ok.group(1)}")
+        if a.get("pr_accepted") is False:
+            return "attention", f"{label} fix claimed in {number}, {slack_escape(a.get('pr_rejected') or 'refused by the label step')}, so it was not verified. A person should look"
         ask = ""
         if a.get("escalated"):  # the fix went in, and the fixer has a question only a person can answer
             question = slack_escape(question_of(a.get("reason") or "")) or "see the run"

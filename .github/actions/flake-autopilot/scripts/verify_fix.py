@@ -16,8 +16,9 @@ import zipfile
 from datetime import datetime, timezone
 
 from collect_nightly import DOWNLOAD_ERRORS, FAIL_STATES, download_platform_image, download_report, parse_report, redact, setting, test_roots, write_output
-from known_issues import BOT_LOGIN, MAX_KEY, failure_core, stamped_specs
+from known_issues import MAX_KEY, failure_core, stamped_specs
 from rerun_specs import FIND_MINUTES, dispatch, e2e_workflow, find_runs, gh, gh_api, wait_runs
+from select_groups import is_bot
 from slack_thread import said
 
 BOT_BRANCH_PREFIX = "flake-fixer/"
@@ -67,7 +68,7 @@ def skip_reason(repo, pr):
         return f"PR #{pr['number']} is {pr['state']}"
     if pr["head_repo"] != repo:
         return f"PR #{pr['number']} comes from another repository"
-    if BOT_LOGIN not in (pr.get("author") or ""):
+    if not is_bot(pr.get("author")):
         return f"PR #{pr['number']} is by {pr.get('author') or 'an unknown author'}, not the bot"
     if not pr["branch"].startswith(BOT_BRANCH_PREFIX):
         return f"PR #{pr['number']} is not on a `{BOT_BRANCH_PREFIX}` branch"
