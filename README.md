@@ -218,6 +218,24 @@ Links modern and legacy backport PRs to the matching Linear sub-issue (`[X.Y] Co
 
 See [link-backport-prs README](./.github/actions/link-backport-prs/README.md) for detailed documentation.
 
+### CI Backport Labels Action
+
+Adds a `backport-to-*` label for every supported release line to a CI pull request into the default branch (title `ci:`, `ci(...)` or `fix(ci...)`, or a change under `.github/` or `e2e/setup/`), so the [`backport.yaml`](./docs/workflows/backport.md) workflow carries the CI fix to the release branches on merge. Supported lines come from the product lifecycle document; security-only lines are included by default. Never fails the pull request and only adds labels.
+
+**Location:** `.github/actions/ci-backport-labels`
+
+**Usage:**
+
+```yaml
+- uses: loft-sh/github-actions/.github/actions/ci-backport-labels@ci-backport-labels/v1
+  with:
+    pr-number: ${{ github.event.pull_request.number }}
+    lifecycle-url: https://www.vcluster.com/docs/api/lifecycle/platform.json
+    label-pattern: backport-to-release-{line}
+```
+
+See [ci-backport-labels README](./.github/actions/ci-backport-labels/README.md) for the caller workflow, permissions and skip rules.
+
 ### Fork Review Check
 
 Composite action and CLI that verify every fork commit a product build consumes reached its loft-sh fork through a merged pull request approved, at its final head, by someone with write access who is not its author. Read-only. By default it scans the caller's build inputs and writes a JSON receipt for the product release. Build steps 1 and 4 of the [fork review check design](https://github.com/loft-sh/architecture/blob/main/engineering-enablement/designs/fork-review-check.md). Released under the `fork-review-check/v1` tag, shared with the `fork-review-check.yaml` reusable workflow.
