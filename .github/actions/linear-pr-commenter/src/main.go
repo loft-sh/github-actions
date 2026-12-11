@@ -17,13 +17,12 @@ import (
 )
 
 type linearIssue struct {
-	ID    string
-	Title string
-	URL   string
-	State struct {
-		Name string
-	}
+	URL string `json:"url"`
 }
+
+// issueURLPattern matches a Linear issue URL. Linear appends a slug of the
+// title after the identifier; the first group is the URL without it.
+var issueURLPattern = regexp.MustCompile(`^(https://linear\.app/[A-Za-z0-9-]+/issue/[A-Za-z][A-Za-z0-9]*-\d+)(?:/\S*)?$`)
 
 type linearTeam struct {
 	ID   string `json:"id"`
@@ -137,9 +136,14 @@ func main() {
 			continue
 		}
 
-		// Create comment with issue details - entire title and ID as one link, without the status
-		comment := fmt.Sprintf("[%s: %s](%s)",
-			issueID, issue.Title, issue.URL)
+		// The comment carries the identifier and link only. The issue title is
+		// left out: on a public repository it would publish whatever the
+		// issue's author wrote in it.
+		comment, err := formatComment(issueID, issue.URL)
+		if err != nil {
+			log.Printf("Skipping Linear issue %s: %v", issueID, err)
+			continue
+		}
 		_, _, err = client.Issues.CreateComment(ctx, *repoOwner, *repoName, *prNumber, &github.IssueComment{
 			Body: &comment,
 		})
@@ -268,12 +272,12 @@ func hasLinearComment(comments []*github.IssueComment, issueID string) bool {
 		if comment.Body != nil {
 			commentBody := *comment.Body
 
-			// Check for new format: [ENG-1234: Title](URL)
+			// Check for the title format earlier versions posted: [ENG-1234: Title](URL)
 			if strings.Contains(commentBody, fmt.Sprintf("[%s:", issueID)) {
 				return true
 			}
 
-			// Check for old format: Linear issue: [ENG-1234](URL)
+			// Check for the current format: Linear issue: [ENG-1234](URL)
 			if strings.Contains(commentBody, fmt.Sprintf("Linear issue: [%s]", issueID)) {
 				return true
 			}
@@ -282,11 +286,21 @@ func hasLinearComment(comments []*github.IssueComment, issueID string) bool {
 	return false
 }
 
+// formatComment builds the PR comment for an issue: its identifier, linked to
+// the issue URL without the title slug.
+func formatComment(issueID, issueURL string) (string, error) {
+	match := issueURLPattern.FindStringSubmatch(issueURL)
+	if match == nil {
+		return "", fmt.Errorf("unexpected Linear issue URL")
+	}
+	return fmt.Sprintf("Linear issue: [%s](%s)", issueID, match[1]), nil
+}
+
 // getLinearIssue fetches issue details from Linear API
 func getLinearIssue(token, issueID string) (*linearIssue, error) {
 	// GraphQL query for Linear issue details
 	query := fmt.Sprintf(`{
-		"query": "query IssueDetails($id: String!) { issue(id: $id) { id title url state { name } } }",
+		"query": "query IssueLink($id: String!) { issue(id: $id) { url } }",
 		"variables": { "id": "%s" }
 	}`, issueID)
 
@@ -326,4 +340,3 @@ func getLinearIssue(token, issueID string) (*linearIssue, error) {
 
 	return &response.Data.Issue, nil
 }
-
