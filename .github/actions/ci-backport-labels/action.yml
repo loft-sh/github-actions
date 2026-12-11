@@ -71,4 +71,5 @@ runs:
         TITLE_REGEX: ${{ inputs.title-regex }}
         CI_PATHS: ${{ inputs.ci-paths }}
         SKIP_LABEL: ${{ inputs.skip-label }}
-      run: ${{ github.action_path }}/run.sh
+      # bash explicitly: a file pushed through the API carries no executable bit.
+      run: bash "${{ github.action_path }}/run.sh"
