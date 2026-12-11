@@ -1,0 +1,118 @@
+name: Test security-wording
+
+on:
+  pull_request:
+    paths:
+      - '.github/actions/security-wording/**'
+      - '.github/workflows/security-wording.yaml'
+      - '.github/workflows/test-security-wording.yaml'
+      - 'Makefile'
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - run: make test-security-wording
+
+  # pytest calls src/scan.py directly, so it cannot reach the inputs-to-env
+  # mapping or the outputs block in action.yml. A typo there turns an input
+  # into an empty string or an output into '' for every caller's gate.
+  smoke:
+    name: Exercise the composite wiring
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Neutral text passes
+        id: pass
+        uses: ./.github/actions/security-wording
+        with:
+          title: 'fix(syncer): check the owner before deleting the host object'
+          body: 'Describes what the code does now.'
+
+      - name: A held word is a match, not a failure
+        id: match
+        uses: ./.github/actions/security-wording
+        with:
+          title: 'fix(api): close an authorization bypass'
+
+      - name: A dependency title clears the advisory it names
+        id: deps
+        uses: ./.github/actions/security-wording
+        with:
+          title: 'fix(deps): update module example.com/lib to v1.2.3 [security]'
+          body: 'Upstream notes that would otherwise be held: fixed an XSS.'
+
+      - name: Write a release body
+        run: |
+          printf '%s\n' '* 1a2b3c4 feat(ui): add a filter' '* 5d6e7f8 fix(auth): a security fix' > "$RUNNER_TEMP/notes.md"
+
+      - name: A text file is scanned
+        id: file
+        uses: ./.github/actions/security-wording
+        with:
+          text-file: ${{ runner.temp }}/notes.md
+
+      - name: A commit range is scanned
+        id: range
+        uses: ./.github/actions/security-wording
+        with:
+          from: ${{ github.event.pull_request.base.sha }}
+          to: ${{ github.event.pull_request.head.sha }}
+          commit-scope: subject
+
+      - name: An exempt branch is skipped
+        id: skip
+        uses: ./.github/actions/security-wording
+        with:
+          title: 'an exploit'
+          branch: 'automation/sync-from-oss-main'
+          skip-branches: 'automation/sync-from-oss-*'
+          head-repository: ${{ github.repository }}
+
+      - name: fail-on-match stops the step
+        id: strict
+        continue-on-error: true
+        uses: ./.github/actions/security-wording
+        with:
+          title: 'an exploit'
+          fail-on-match: 'true'
+
+      - name: Verify the outputs reached the caller
+        env:
+          PASS: ${{ steps.pass.outputs.result }}
+          PASS_COUNT: ${{ steps.pass.outputs.match-count }}
+          MATCH: ${{ steps.match.outputs.result }}
+          MATCH_COUNT: ${{ steps.match.outputs.match-count }}
+          DEPS: ${{ steps.deps.outputs.result }}
+          FILE: ${{ steps.file.outputs.result }}
+          FILE_COUNT: ${{ steps.file.outputs.match-count }}
+          RANGE: ${{ steps.range.outputs.result }}
+          SKIP: ${{ steps.skip.outputs.result }}
+          SKIPPED: ${{ steps.skip.outputs.skipped }}
+          STRICT: ${{ steps.strict.outcome }}
+          STRICT_RESULT: ${{ steps.strict.outputs.result }}
+        run: |
+          test "$PASS" = pass && test "$PASS_COUNT" = 0
+          test "$MATCH" = match && test "$MATCH_COUNT" = 1
+          test "$DEPS" = pass
+          test "$FILE" = match && test "$FILE_COUNT" = 1
+          # Either verdict proves the range was walked; which one depends on the
+          # commits in it. A mis-wired from would make it an error.
+          test "$RANGE" = pass || test "$RANGE" = match
+          test "$SKIP" = skipped && test "$SKIPPED" = true
+          test "$STRICT" = failure && test "$STRICT_RESULT" = match

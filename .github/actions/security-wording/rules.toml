@@ -1,0 +1,228 @@
+# Wording that can name a security flaw before its advisory is public.
+#
+# One list for every caller, so the pull request check and the publish steps
+# agree on what is held. A term match holds the text for a person to review;
+# an allow entry clears a term match only when its own match covers the whole
+# term match on the same line, so "securityContext" is cleared while "a security
+# fix next to the securityContext field" is still held.
+#
+# Patterns are Python regular expressions, matched case-insensitively against
+# one line at a time. Every entry carries examples. The test suite checks that
+# each term example is held and each allow example is held without the allow
+# list and cleared with it, so an entry cannot drift from what it claims.
+#
+# Add an allow entry for a false positive seen in practice: give its reason, and
+# at least one example in neutral wording of your own. Never paste the held text
+# itself: this repository is public.
+
+# A subject naming a dependency change. On such a line, and in the rest of that
+# commit message, terms marked dependency = true are cleared: a dependency bump
+# names the public advisory it picks up (CVE and GHSA ids, Renovate's
+# "[security]" suffix). A pull request whose title is a dependency subject has
+# its body skipped, because Renovate copies upstream release notes into it.
+dependency-subject = '^(?:\[[^\]]+\]\s*)?(?:build|chore|ci|feat|fix)\(deps(?:-dev)?\)!?:\s'
+
+[[term]]
+id = "vulnerability"
+pattern = 'vulnerab'
+dependency = true
+examples = ["fix a vulnerability in the token check", "the endpoint was vulnerable to replay"]
+
+[[term]]
+id = "exploit"
+pattern = 'exploit'
+examples = ["an exploitable path through the proxy"]
+
+[[term]]
+id = "cve-id"
+pattern = '\bCVE-\d{4}-\d{4,}\b'
+dependency = true
+examples = ["fixes CVE-2099-12345"]
+
+[[term]]
+id = "ghsa-id"
+pattern = '\bGHSA(?:-[0-9a-z]{4}){3}\b'
+dependency = true
+examples = ["see GHSA-aaaa-bbbb-cccc"]
+
+[[term]]
+id = "security"
+pattern = 'security'
+dependency = true
+examples = ["fix(security): check the owner on update", "a security fix for the importer"]
+
+[[term]]
+id = "bypass"
+pattern = 'bypass'
+examples = ["close an authorization bypass", "a caller could bypass the quota"]
+
+[[term]]
+id = "escalation"
+pattern = 'escalat'
+examples = ["prevent privilege escalation through bindings", "a tenant escalates to admin"]
+
+[[term]]
+id = "injection"
+pattern = 'injection'
+examples = ["quote the value to prevent command injection"]
+
+[[term]]
+id = "leak"
+pattern = 'leak'
+examples = ["the token leaked into the response", "stop leaking credentials to logs"]
+
+[[term]]
+id = "unauthenticated"
+pattern = 'unauthenticated'
+examples = ["reject unauthenticated callers"]
+
+[[term]]
+id = "privilege"
+pattern = 'privilege'
+examples = ["drop the extra privileges of the agent", "a privileged client"]
+
+[[term]]
+id = "unauthorized"
+pattern = 'unauthori[sz]'
+examples = ["an unauthorized caller could read it", "unauthorised writes"]
+
+[[term]]
+id = "xss"
+pattern = '\bXSS\b'
+examples = ["escape the label to stop XSS"]
+
+[[term]]
+id = "ssrf"
+pattern = '\bSSRF\b'
+examples = ["block SSRF through the webhook URL"]
+
+[[term]]
+id = "rce"
+pattern = '\bRCE\b'
+examples = ["an RCE in the plugin loader"]
+
+[[allow]]
+id = "kubernetes-security-context"
+pattern = 'security[-_ ]?contexts?'
+reason = "The Kubernetes securityContext field."
+examples = ["set the syncer securityContext", "require the security context on the init container"]
+
+[[allow]]
+id = "pod-security"
+pattern = 'pod[-_ ]?security(?:[-_ ]?(?:standards?|admission|levels?|polic(?:y|ies)))?'
+reason = "Pod Security Standards and Pod Security Admission, a product feature."
+examples = ["podSecurityStandard baseline", "tighten the pod-security level"]
+
+[[allow]]
+id = "cloud-security-group"
+pattern = 'security[-_ ]?groups?'
+reason = "Cloud firewall resources created by e2e fixtures."
+examples = ["register the security-group cleanup", "delete the tagged security groups"]
+
+[[allow]]
+id = "security-scan-channel"
+pattern = '#?ci-security-scans'
+reason = "The Slack channel that receives scan alerts."
+examples = ["route scan alerts to #ci-security-scans"]
+
+[[allow]]
+id = "security-bot-identity"
+pattern = '[\w.-]*security-bot(?:\[bot\])?'
+reason = "The identity of the bot that opens dependency updates."
+examples = ["Co-authored-by: example-security-bot[bot]"]
+
+[[allow]]
+id = "distro-security-mirror"
+pattern = 'security\.(?:ubuntu\.com|debian\.org)'
+reason = "Distribution package mirrors named in CI fixes."
+examples = ["apt fetches from security.ubuntu.com"]
+
+[[allow]]
+id = "content-security-policy"
+pattern = 'content[-_ ]security[-_ ]policy'
+reason = "The HTTP response header."
+examples = ["send a Content-Security-Policy header"]
+
+[[allow]]
+id = "least-privilege"
+pattern = 'least[-_ ]?privileges?(?:[-_ ]?mode)?'
+reason = "Least-privilege CI permissions and the agent's least privilege mode, a product feature."
+examples = ["set least-privilege permissions on the workflow", "the least_privilege_mode nightly", "the leastPrivilegeMode flag"]
+
+[[allow]]
+id = "no-new-privileges"
+pattern = 'no[-_ ]new[-_ ]privileges'
+reason = "The container runtime option."
+examples = ["no-new-privileges is set in the container"]
+
+[[allow]]
+id = "privileged-workload"
+pattern = 'privileged[-_ ]?(?:pods?|containers?|ports?|mode|hostpid)'
+reason = "Privileged pods, containers and ports that a product or test deliberately runs."
+examples = ["the substrate creates the privileged Pod", "canMountPrivilegedPorts", "the privileged port probe"]
+
+[[allow]]
+id = "privileged-ci-context"
+pattern = 'privileged[-_ ]?(?:workflows?|jobs?|steps?|context)'
+reason = "CI vocabulary, including the zizmor and CodeQL rule names."
+examples = ["the untrusted-checkout-in-privileged-context alert", "every privileged workflow here", "privileged jobs read only trusted inputs"]
+
+[[allow]]
+id = "apparmor-sysctl"
+pattern = 'apparmor_restrict_unprivileged\w*'
+reason = "A kernel setting named in runner image fixes."
+examples = ["kernel.apparmor_restrict_unprivileged_unconfined=0"]
+
+[[allow]]
+id = "resource-leak"
+pattern = '(?:goroutine|memory|connection|file|fd|socket|context|resource|handle)s?[-_ ]leak\w*'
+reason = "Resource leaks: memory, goroutines, connections and test fixtures."
+examples = ["fix a goroutine leak in the watcher", "a narrow resource-leak window", "stop the connection leak"]
+
+[[allow]]
+id = "leak-check"
+pattern = 'leak[-_ ]checks?'
+reason = "E2e assertions that a test left nothing behind."
+examples = ["the leak check runs after failures too"]
+
+[[allow]]
+id = "fault-injection"
+pattern = 'fault[-_ ]injection'
+reason = "Test fault injection."
+examples = ["the fault injection cannot silently no-op"]
+
+[[allow]]
+id = "dependency-injection"
+pattern = '(?:dependency|sidecar)[-_ ]injection'
+reason = "Software design and Kubernetes sidecar injection."
+examples = ["use dependency injection for the client", "skip sidecar injection for the job"]
+
+[[allow]]
+id = "zizmor-template-injection"
+pattern = 'template-injection'
+reason = "The zizmor audit name."
+examples = ["the zizmor template-injection class"]
+
+[[allow]]
+id = "bypass-team"
+pattern = 'bypass(?:es)?[-_ ](?:teams?|lists?|actors?)|(?:freeze|ruleset|merge)[-_ ]bypass\w*|extra-bypass-team-ids'
+reason = "Ruleset and release-freeze bypass teams."
+examples = ["only the leads bypass team can merge", "keep release freeze bypasses on the shared action", "the extra-bypass-team-ids input"]
+
+[[allow]]
+id = "escalation-backoff"
+pattern = 'escalat\w*[-_ ](?:the[-_ ])?backoff|escalation[-_ ]polic(?:y|ies)'
+reason = "Retry backoff and alert escalation policies."
+examples = ["a failure that escalates backoff", "the escalation policy pages the owner"]
+
+[[allow]]
+id = "vulnerability-scan"
+pattern = 'vulnerabilit(?:y|ies)[-_ ](?:scans?|scanning|scanners?|checks?|reports?|alerts?)|scan\w*\s+(?:[\w-]+\s+){0,6}for\s+vulnerabilities'
+reason = "Our own CI scanners."
+examples = ["scan every release image for vulnerabilities", "cancel stale vulnerability scans", "restore reachable vulnerability checks"]
+
+[[allow]]
+id = "http-unauthorized"
+pattern = '\b401\s+unauthorized\b|status_?unauthorized|isunauthorized'
+reason = "The HTTP 401 status and the client helpers that name it."
+examples = ["the API answers 401 Unauthorized", "check apierrors.IsUnauthorized first"]
