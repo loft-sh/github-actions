@@ -104,6 +104,36 @@ def test_review_event_guard(event, owner, head, expected):
     assert eval(expression, {'__builtins__': {}}) is expected
 
 
+def test_review_forwards_optional_model_to_claude_code():
+    text = (WORKFLOWS / 'claude-code-review.yaml').read_text()
+    inputs = text.split('    inputs:\n', 1)[1].split('    secrets:\n', 1)[0]
+    assert re.search(r"model:\n(?:\s+.*\n)*?\s+required: false\n\s+type: string\n\s+default: ''", inputs)
+    review = jobs('claude-code-review.yaml')['claude-review']
+    args = review.split('claude_args: |\n', 1)[1]
+    # An empty model adds no flag, so existing callers keep the action default.
+    assert "${{ inputs.model != '' && format('--model {0}', inputs.model) || '' }}" in args
+    smoke = jobs('test-claude-code-review.yaml')['claude-review']
+    assert re.search(r'with:\n\s+model: \S+', smoke)
+
+
+@pytest.mark.parametrize('head,sender_type,sender_id,expected', [
+    ('loft-sh/repo', 'User', 42, True),
+    ('loft-sh/repo', 'Bot', 29139614, True),  # renovate[bot]
+    ('loft-sh/repo', 'Bot', 43, False),
+    ('fork/repo', 'User', 42, False),
+    ('fork/repo', 'Bot', 29139614, False),
+])
+def test_review_smoke_event_guard(head, sender_type, sender_id, expected):
+    body = jobs('test-claude-code-review.yaml')['claude-review']
+    guard = body.split('    if: >-\n', 1)[1].split('    permissions:', 1)[0].strip()
+    expression = ' '.join(guard.split()).replace('&&', ' and ').replace('||', ' or ')
+    expression = expression.replace('github.event.pull_request.head.repo.full_name', repr(head))
+    expression = expression.replace('github.event.sender.type', repr(sender_type))
+    expression = expression.replace('github.event.sender.id', repr(sender_id))
+    expression = expression.replace('github.repository', repr('loft-sh/repo'))
+    assert eval(expression, {'__builtins__': {}}) is expected
+
+
 def test_smoke_verifiers_need_no_token_permissions():
     for filename in ('test-backport.yaml', 'test-claude-code-review.yaml'):
         assert 'permissions: {}' in jobs(filename)['verify']
