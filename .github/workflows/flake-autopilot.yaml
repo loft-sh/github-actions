@@ -274,7 +274,7 @@ jobs:
 
       - name: Keep the classification, the selection and what already exists for the specs
         if: steps.report.outputs.report-found == 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: flake-autopilot-input
           path: |
@@ -299,7 +299,7 @@ jobs:
 
       - name: Keep the ticket for the answer, whatever happens next in this job
         if: steps.ticket.outputs.ticket-found == 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: flake-autopilot-ticket
           path: ${{ runner.temp }}/flake-autopilot/ticket.json
@@ -403,7 +403,7 @@ jobs:
 
       - name: Keep the ticket, its verdict and its group
         if: ${{ !cancelled() && steps.ticket.outputs.ticket-found == 'true' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: flake-autopilot-input
           path: |
@@ -454,7 +454,7 @@ jobs:
 
       - name: Keep the rerun results
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: flake-autopilot-reruns-${{ strategy.job-index }}
           path: ${{ runner.temp }}/flake-autopilot/reruns.json
@@ -583,7 +583,7 @@ jobs:
 
       - name: Keep the agent input and answer
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: flake-autopilot-agent-${{ strategy.job-index }}
           path: |
@@ -627,7 +627,7 @@ jobs:
         run: python3 "$AUTOPILOT/scripts/ticket_verdict.py" --groups "$ARTIFACTS/flake-autopilot-input/groups.json" --reruns-dir "$ARTIFACTS" --out "$ARTIFACTS/verdict.json" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
 
       - name: Keep the verdict
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: flake-autopilot-verdict
           path: ${{ runner.temp }}/flake-autopilot/artifacts/verdict.json
