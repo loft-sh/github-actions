@@ -1,0 +1,75 @@
+name: 'ci-backport-labels'
+description: "Add a backport-to-* label for every supported release line to a CI pull request into the default branch, so the existing backport workflow carries the CI fix to the release branches on merge. Supported lines come from the product lifecycle document. Never fails the pull request: every expected miss logs a notice or a warning with a remedy."
+
+inputs:
+  pr-number:
+    description: "Number of the pull request to label, e.g. github.event.pull_request.number."
+    required: true
+  lifecycle-url:
+    description: "Lifecycle JSON listing the product's release lines, shape {versions:[{version,eosDate,eolDate}]}: https://www.vcluster.com/docs/api/lifecycle/platform.json for loft-enterprise, https://www.vcluster.com/docs/api/lifecycle/vcluster.json for vcluster-pro. A line is supported while today is before its eolDate."
+    required: true
+  label-pattern:
+    description: "Backport label with a {line} placeholder for the X.Y line: backport-to-release-{line} for loft-enterprise, backport-to-v{line} for vcluster-pro."
+    required: true
+  branch-pattern:
+    description: "Release branch with a {line} placeholder. A line whose branch does not exist yet is skipped. Empty derives it from label-pattern by dropping the backport-to- prefix."
+    required: false
+    default: ""
+  include-security-only:
+    description: "\"true\" labels security-only lines too (on or after eosDate, before eolDate), because their security releases need working CI. \"false\" labels only lines before eosDate."
+    required: false
+    default: "true"
+  include-bot-authors:
+    description: "\"true\" also labels pull requests opened by bots. Off by default because dependency bots touch .github/ on every bump."
+    required: false
+    default: "false"
+  title-regex:
+    description: "Extended regex, matched case-insensitively against the title, that marks a CI pull request."
+    required: false
+    default: '^(ci(\([^)]*\))?!?:|fix\(ci[^)]*\)!?:)'
+  ci-paths:
+    description: "Newline-separated path prefixes; a pull request that changes a file under one of them is a CI pull request."
+    required: false
+    default: |
+      .github/
+      e2e/setup/
+  skip-label:
+    description: "A pull request carrying this label is left alone, so a person can opt one out."
+    required: false
+    default: "no-ci-backport"
+  github-token:
+    description: "Token that reads the pull request and its files, checks release branches and adds labels: needs pull-requests: write and contents: read."
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  is-ci:
+    description: "\"true\" when the pull request was classified as a CI pull request, else \"false\"."
+    value: ${{ steps.label.outputs.is-ci }}
+  lines:
+    description: "JSON array of the supported release lines read from the lifecycle document, newest first, e.g. [\"5.0\",\"4.12\"]. Empty when the pull request is not CI or the document could not be read."
+    value: ${{ steps.label.outputs.lines }}
+  labels-added:
+    description: "JSON array of the labels this run added. Empty on a no-op re-run or any skip."
+    value: ${{ steps.label.outputs.labels-added }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Label CI pull request for backport
+      id: label
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ inputs.pr-number }}
+        LIFECYCLE_URL: ${{ inputs.lifecycle-url }}
+        LABEL_PATTERN: ${{ inputs.label-pattern }}
+        BRANCH_PATTERN: ${{ inputs.branch-pattern }}
+        INCLUDE_SECURITY_ONLY: ${{ inputs.include-security-only }}
+        INCLUDE_BOT_AUTHORS: ${{ inputs.include-bot-authors }}
+        TITLE_REGEX: ${{ inputs.title-regex }}
+        CI_PATHS: ${{ inputs.ci-paths }}
+        SKIP_LABEL: ${{ inputs.skip-label }}
+      # bash explicitly: a file pushed through the API carries no executable bit.
+      run: bash "${{ github.action_path }}/run.sh"
