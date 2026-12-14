@@ -719,6 +719,19 @@ def decide_comment(event, override_logins, check_name, test_check="qa-test-run",
             "pr_number": issue.get("number")}
 
 
+def slack_note(event, repo):
+    """The Slack text for a `/qa-review human` request. Title and login are user text:
+    escape the three characters Slack reads as markup."""
+    def esc(text):
+        return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    issue, comment = event.get("issue") or {}, event.get("comment") or {}
+    title = esc(" ".join((issue.get("title") or "").split()))[:200]
+    author = esc((comment.get("user") or {}).get("login", "") or "someone")
+    return (f"*<{comment.get('html_url', '')}|{repo}#{issue.get('number')}: {title}>*\n"
+            f"{author} asked for a QA engineer with `/qa-review human`. "
+            "The `qa-review` check waits for that decision.")
+
+
 def parked(path):
     """True for a file under a `parked-paths` pattern: a suite that no CI runs."""
     return bool(qa_owned([path], parse_paths(os.environ.get("INPUT_PARKED_PATHS", ""))))
@@ -1640,6 +1653,9 @@ def main():
     head = apply(decision, repo, token, qa_team, run_url, panel_login)
     for check in decision.get("checks") or [decision["check"]] if head else []:
         print(f"qa-review-gate: {check['name']} -> {check['conclusion']} on {head[:7]}")
+    if head and mode == "comment" and decision["request_qa_review"] and os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+            fh.write(f"slack-details<<QA_GATE_EOF\n{slack_note(event, repo)}\nQA_GATE_EOF\n")
     if mode == "bot" and any(c.get("external_id") == SCOPE_EXTERNAL_ID for c in decision.get("checks") or []):
         regraded = regrade_if_retargeted(event, repo, token, parse_paths(os.environ.get("INPUT_QA_PATHS", DEFAULT_QA_PATHS)),
                                          check_name, test_check, qa_team, run_url, panel_login)

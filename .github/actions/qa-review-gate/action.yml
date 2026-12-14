@@ -102,10 +102,16 @@ inputs:
     required: false
     default: ${{ github.token }}
 
+outputs:
+  slack-details:
+    description: 'Slack text for a `/qa-review human` request the gate accepted. Empty for every other run.'
+    value: ${{ steps.gate.outputs.slack-details }}
+
 runs:
   using: composite
   steps:
     - name: Decide and publish the qa-review check-runs
+      id: gate
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
