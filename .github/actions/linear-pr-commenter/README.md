@@ -6,7 +6,7 @@ A GitHub Action that automatically comments on PRs with Linear issue details whe
 
 - Fetches all team IDs directly from Linear for accurate issue detection
 - Detects Linear issue IDs in PR descriptions and branch names (e.g., `ENG-1234`, `OPS-160`)
-- Adds a comment to the PR with issue information as a clickable link
+- Adds a comment to the PR with the issue identifier as a clickable link. The issue title is left out, because a comment on a public repository would publish it
 - Checks for existing comments to avoid duplicates
 
 ## Usage
@@ -53,10 +53,10 @@ jobs:
 When the action detects a Linear issue ID in a PR (e.g., `OPS-160`), it will add a comment like:
 
 ```
-[OPS-160: Implement documentation structure](https://linear.app/team/issue/OPS-160)
+Linear issue: [OPS-160](https://linear.app/team/issue/OPS-160)
 ```
 
-The entire issue ID and title is a clickable link that takes you directly to the Linear issue.
+The issue ID links to the Linear issue. The link drops the slug Linear appends to issue URLs, since the slug repeats the title. An earlier comment in the `[OPS-160: Title](URL)` format still counts, so the action does not post the issue twice.
 
 ## Development
 

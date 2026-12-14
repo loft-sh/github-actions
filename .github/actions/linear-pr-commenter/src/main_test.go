@@ -172,6 +172,14 @@ func TestHasLinearComment(t *testing.T) {
 			expected: true,
 		},
 		{
+			name: "Current format without title - should detect",
+			comments: []*github.IssueComment{
+				{Body: github.Ptr("Linear issue: [ENG-1234](https://linear.app/team/issue/ENG-1234)")},
+			},
+			issueID:  "ENG-1234",
+			expected: true,
+		},
+		{
 			name: "Very old format - should still detect",
 			comments: []*github.IssueComment{
 				{Body: github.Ptr("Linear issue: [ENG-1234](https://linear.app/team/issue/ENG-1234) - Implement new feature (In Progress)")},
@@ -191,3 +199,46 @@ func TestHasLinearComment(t *testing.T) {
 	}
 }
 
+func TestFormatComment(t *testing.T) {
+	tests := []struct {
+		name     string
+		url      string
+		expected string
+		wantErr  bool
+	}{
+		{
+			name:     "Strips the title slug",
+			url:      "https://linear.app/team/issue/ENG-1234/some-issue-title",
+			expected: "Linear issue: [ENG-1234](https://linear.app/team/issue/ENG-1234)",
+		},
+		{
+			name:     "URL without a slug",
+			url:      "https://linear.app/team/issue/ENG-1234",
+			expected: "Linear issue: [ENG-1234](https://linear.app/team/issue/ENG-1234)",
+		},
+		{name: "Empty URL", url: "", wantErr: true},
+		{name: "Other host", url: "https://example.com/team/issue/ENG-1234", wantErr: true},
+		{name: "Not an issue", url: "https://linear.app/team/project/some-project", wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result, err := formatComment("ENG-1234", tt.url)
+			if tt.wantErr {
+				if err == nil {
+					t.Errorf("formatComment() = %q, want an error", result)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("formatComment() error = %v", err)
+			}
+			if result != tt.expected {
+				t.Errorf("formatComment() = %q, want %q", result, tt.expected)
+			}
+			if !hasLinearComment([]*github.IssueComment{{Body: github.Ptr(result)}}, "ENG-1234") {
+				t.Errorf("hasLinearComment() does not recognize %q, so a rerun would post it again", result)
+			}
+		})
+	}
+}
