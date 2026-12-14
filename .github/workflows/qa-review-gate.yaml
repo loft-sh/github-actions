@@ -78,6 +78,9 @@ on:
       org-token:
         description: 'Token with read:org, used only to read override-teams membership (GITHUB_TOKEN cannot). Empty disables the teams.'
         required: false
+      slack-webhook-url:
+        description: 'Slack incoming webhook. Set: an accepted /qa-review human posts the PR to that channel. Empty: no Slack message.'
+        required: false
 
 jobs:
   sweep:
@@ -163,6 +166,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: .github/actions/qa-review-gate
       - uses: ./.github/actions/qa-review-gate
+        id: gate
         with:
           mode: ${{ github.event_name == 'pull_request_review' && 'review' || (github.event_name == 'workflow_run' || github.event_name == 'check_run') && 'ci' || github.base_ref != '' && 'bot' || github.event_name == 'workflow_dispatch' && 'sweep' || 'comment' }}
           override-logins: ${{ inputs.override-logins }}
@@ -182,3 +186,15 @@ jobs:
           base-bound-workflows: ${{ inputs.base-bound-workflows }}
           pr-number: ${{ inputs.pr-number }}
           queued-sha: ${{ needs.tested.outputs.sha }}
+      # The check-run is already up, so a Slack failure must not turn the gate job red.
+      - name: Tell Slack that a PR waits for a QA engineer
+        if: steps.gate.outputs.slack-details != ''
+        continue-on-error: true
+        uses: loft-sh/github-actions/.github/actions/ci-test-notify@ci-test-notify/v1
+        with:
+          test-name: 'QA review needed'
+          status: info
+          header-emoji: '👀'
+          run-link-position: none
+          details: ${{ steps.gate.outputs.slack-details }}
+          webhook-url: ${{ secrets.slack-webhook-url }} # zizmor: ignore[secrets-outside-env] -- webhook passed through workflow_call; the action maps it to env itself

@@ -164,7 +164,9 @@ Comments on the PR:
   `/qa-review override <sha> [<reason>]`, which names the head; it lands only while
   that sha (7 to 40 hex characters) is still the PR head.
 - `/qa-review human` from a repository member requests the QA team and leaves
-  `qa-review` as action_required until a person decides.
+  `qa-review` as action_required until a person decides. The `slack-details`
+  output then holds a Slack text with the PR link; the reusable workflow posts it when the
+  caller passes the `slack-webhook-url` secret.
 
 After the e2e workflow finishes (`workflow_run`, mode `ci`), the action finds the
 open PR for the run (from the event, or from the run's head commit when the run was
@@ -317,7 +319,11 @@ checkout and the event filter.
 ## Outputs
 
 <!-- AUTO-DOC-OUTPUT:START - Do not remove or modify this section -->
-No outputs.
+
+|    OUTPUT     |  TYPE  |                                            DESCRIPTION                                             |
+|---------------|--------|----------------------------------------------------------------------------------------------------|
+| slack-details | string | Slack text for a `/qa-review human` request <br>the gate accepted. Empty for every <br>other run.  |
+
 <!-- AUTO-DOC-OUTPUT:END -->
 
 ## Testing
