@@ -47,7 +47,7 @@ jobs:
       report-trees: 'ginkgo-report=,oss-ginkgo-report=staging/github.com/loft-sh/vcluster/'  # vcluster-pro only
     secrets:
       org-token: ${{ secrets.GH_ACCESS_TOKEN }}
-      slack-webhook-url: ${{ secrets.SLACK_WEBHOOK_URL_DEV_PR_REVIEWS }}
+      slack-webhook-url: ${{ github.event_name == 'issue_comment' && secrets.SLACK_WEBHOOK_URL_DEV_PR_REVIEWS || '' }}
 ```
 
 Before a ruleset requires `qa-test-run` on a branch, that branch's e2e workflow must set

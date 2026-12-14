@@ -725,7 +725,7 @@ def slack_note(event, repo):
     def esc(text):
         return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     issue, comment = event.get("issue") or {}, event.get("comment") or {}
-    title = esc(" ".join((issue.get("title") or "").split()))[:200]
+    title = esc(" ".join((issue.get("title") or "").split())[:200])
     author = esc((comment.get("user") or {}).get("login", "") or "someone")
     return (f"*<{comment.get('html_url', '')}|{repo}#{issue.get('number')}: {title}>*\n"
             f"{author} asked for a QA engineer with `/qa-review human`. "

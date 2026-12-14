@@ -354,6 +354,12 @@ def test_slack_note_links_the_comment_and_escapes_user_text():
     assert note.count("\n") == 1  # the output block ends at the first line that is the delimiter
 
 
+def test_slack_note_cuts_a_long_title_before_it_escapes():
+    event = comment_event("/qa-review human")
+    event["issue"]["title"] = "a" * 199 + "&" + "tail"
+    assert "a&amp;>*" in gate.slack_note(event, "o/r")
+
+
 def test_human_request_by_outsider_is_ignored():
     event = comment_event("/qa-review human", login="drive-by", association="NONE")
     assert "skip" in gate.decide_comment(event, set(), "qa-review")
