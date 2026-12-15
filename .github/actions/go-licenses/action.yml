@@ -9,7 +9,7 @@ inputs:
     description: "`check` — run `go-licenses check` against the module. `report` — render a license report with a template and open a PR with the output."
     required: true
   go-licenses-version:
-    description: "Version of go-licenses to install (e.g. v1.6.0, v1.0.0). v1.0.0 does not support `--ignore`, which both package modes pass for `ignored-packages`."
+    description: "Version of go-licenses to install (e.g. v1.6.0, v2.0.1). Needs v1.6.0 or later for `--ignore`, which both package modes pass for `ignored-packages`."
     required: false
     # renovate: datasource=go depName=github.com/google/go-licenses
     default: v2.0.1

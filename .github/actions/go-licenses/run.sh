@@ -55,9 +55,6 @@ ARGS=()
 case "${PACKAGE_MODE}" in
   all)
     ARGS+=("./...")
-    for prefix in ${IGNORE[@]+"${IGNORE[@]}"}; do
-      ARGS+=("--ignore" "${prefix}")
-    done
     ;;
   go-work)
     mapfile -t PKGS < <(go work edit -json | jq -r '.Use[].DiskPath + "/..."')
@@ -76,15 +73,15 @@ case "${PACKAGE_MODE}" in
       exit 1
     fi
     ARGS+=(${PKGS[@]+"${PKGS[@]}"})
-    for prefix in ${IGNORE[@]+"${IGNORE[@]}"}; do
-      ARGS+=("--ignore" "${prefix}")
-    done
     ;;
   *)
     echo "::error::invalid PACKAGE_MODE '${PACKAGE_MODE}' (expected: all, go-work)" >&2
     exit 1
     ;;
 esac
+for prefix in ${IGNORE[@]+"${IGNORE[@]}"}; do
+  ARGS+=("--ignore" "${prefix}")
+done
 
 case "${SUBCOMMAND}" in
   check)

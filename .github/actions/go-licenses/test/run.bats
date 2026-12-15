@@ -129,6 +129,22 @@ JSON
 github.com/loft-sh" ]
 }
 
+@test "go-work mode passes --ignore for each comma-separated prefix" {
+  cat > "$GO_WORK_JSON_FILE" <<'JSON'
+{"Use":[{"DiskPath":"."},{"DiskPath":"staging/src/github.com/loft-sh/api"}]}
+JSON
+  PACKAGE_MODE=go-work \
+    IGNORED_PACKAGES="github.com/loft-sh,modernc.org/mathutil" \
+    run bash "$SCRIPT" check
+  [ "$status" -eq 0 ]
+  [ "$(cat "$GO_LICENSES_ARGS_FILE")" = "check
+./...
+--ignore
+github.com/loft-sh
+--ignore
+modernc.org/mathutil" ]
+}
+
 @test "go-work mode fails when all packages are filtered out" {
   cat > "$GO_WORK_JSON_FILE" <<'JSON'
 {"Use":[{"DiskPath":"staging/src/github.com/loft-sh/api"}]}

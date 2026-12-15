@@ -15,7 +15,7 @@ Both modes share the same setup (setup-go, install go-licenses, optional private
 |---------------------|--------|----------|---------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 |    fail-on-error    | string |  false   |         `"true"`          | [check mode] When `false`, non-zero exit <br>codes from go-licenses are surfaced as <br>a workflow warning instead of a <br>failure. Use only as a temporary <br>escape hatch when upstream go-licenses is <br>broken.  |
 |   gh-access-token   | string |  false   |                           |                                         GitHub PAT used to fetch private <br>loft-sh modules (both modes) and to open <br>the generated pull request (report mode, required).                                           |
-| go-licenses-version | string |  false   |        `"v2.0.1"`         |                               Version of go-licenses to install (e.g. v1.6.0, v1.0.0). <br>v1.0.0 does not support `--ignore`, which <br>both package modes pass for `ignored-packages`.                                |
+| go-licenses-version | string |  false   |        `"v2.0.1"`         |                            Version of go-licenses to install (e.g. v1.6.0, v2.0.1). <br>Needs v1.6.0 or later for `--ignore`, <br>which both package modes pass for <br>`ignored-packages`.                             |
 |   go-version-file   | string |  false   |        `"go.mod"`         |                                                                                      Path to go.mod or go.work for <br>setup-go.                                                                                        |
 |  ignored-packages   | string |  false   |  `"github.com/loft-sh"`   |                         Comma-separated package path prefixes to skip. <br>They become `--ignore` flags; in `go-work` <br>mode they are also substring-matched against <br>go.work DiskPaths.                           |
 |        mode         | string |   true   |                           |                                  `check` — run `go-licenses check` against the module. <br>`report` — render a license report with <br>a template and open a PR <br>with the output.                                    |
@@ -71,9 +71,10 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - uses: loft-sh/github-actions/.github/actions/go-licenses@go-licenses/v1
+      - uses: loft-sh/github-actions/.github/actions/go-licenses@go-licenses/v2
         with:
           mode: check
+          go-licenses-version: v1.6.0
           go-version-file: go.work
           package-mode: go-work
           ignored-packages: github.com/loft-sh
