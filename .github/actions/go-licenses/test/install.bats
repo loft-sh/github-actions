@@ -1,0 +1,59 @@
+#!/usr/bin/env bats
+# Tests for install.sh
+#
+# Stubs `go` so we can assert on the module path without downloading
+# go-licenses.
+
+SCRIPT="$BATS_TEST_DIRNAME/../install.sh"
+
+setup() {
+  MOCK_DIR=$(mktemp -d)
+  export MOCK_DIR
+  export GO_ARGS_FILE="$MOCK_DIR/go_args"
+
+  cat > "$MOCK_DIR/go" <<'MOCK'
+#!/usr/bin/env bash
+printf '%s\n' "$@" > "$GO_ARGS_FILE"
+MOCK
+  chmod +x "$MOCK_DIR/go"
+
+  export PATH="$MOCK_DIR:$PATH"
+}
+
+teardown() {
+  rm -rf "$MOCK_DIR"
+}
+
+@test "fails without GO_LICENSES_VERSION" {
+  run bash "$SCRIPT"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"GO_LICENSES_VERSION"* ]]
+}
+
+@test "installs a v1 version from the unsuffixed module path" {
+  GO_LICENSES_VERSION=v1.6.0 run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$GO_ARGS_FILE")" = "install
+github.com/google/go-licenses@v1.6.0" ]
+}
+
+@test "installs a v2 version from the /v2 module path" {
+  GO_LICENSES_VERSION=v2.0.1 run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$GO_ARGS_FILE")" = "install
+github.com/google/go-licenses/v2@v2.0.1" ]
+}
+
+@test "installs a v2 prerelease from the /v2 module path" {
+  GO_LICENSES_VERSION=v2.0.0-alpha.1 run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$GO_ARGS_FILE")" = "install
+github.com/google/go-licenses/v2@v2.0.0-alpha.1" ]
+}
+
+@test "installs latest from the unsuffixed module path" {
+  GO_LICENSES_VERSION=latest run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$GO_ARGS_FILE")" = "install
+github.com/google/go-licenses@latest" ]
+}

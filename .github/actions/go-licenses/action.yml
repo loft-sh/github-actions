@@ -100,7 +100,7 @@ runs:
       shell: bash
       env:
         GO_LICENSES_VERSION: ${{ inputs.go-licenses-version }}
-      run: go install "github.com/google/go-licenses@${GO_LICENSES_VERSION}"
+      run: ${{ github.action_path }}/install.sh
 
     - name: Run go-licenses
       shell: bash
