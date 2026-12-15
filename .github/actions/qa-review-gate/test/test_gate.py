@@ -748,6 +748,30 @@ def test_main_bot_mode_falls_through_to_the_scope_check(tmp_path, monkeypatch, c
     assert "is not a trusted bot PR" in capsys.readouterr().out
 
 
+def test_main_bot_mode_reads_review_paths(tmp_path, monkeypatch):
+    event, files = human_pr_event(["pkg/foo.go"])
+    event_file = tmp_path / "event.json"
+    event_file.write_text(json.dumps(event))
+    for key, value in {"INPUT_MODE": "bot", "INPUT_REVIEW_PATHS": "**", "GITHUB_EVENT_PATH": str(event_file),
+                       "GITHUB_REPOSITORY": "o/r", "INPUT_GITHUB_TOKEN": "tok"}.items():
+        monkeypatch.setenv(key, value)
+    writes = []
+    def api(args, token, payload=None):
+        if "/compare/" in args[0]:
+            return {"files": [{"filename": f} for f in files]}
+        if args[0] == "repos/o/r/pulls/12":
+            return {"number": 12, "base": {"ref": "main", "sha": BASE}, "head": {"sha": HEAD}}
+        if payload is not None:
+            writes.append(payload)
+            return {"id": 1}
+        return {}
+    monkeypatch.setattr(gate, "gh_api", api)
+    assert gate.main() == 0
+    review = next(w for w in writes if w["name"] == "qa-review")
+    assert review["conclusion"] == "action_required"
+    assert "waiting for a panel review" in review["output"]["title"]
+
+
 def test_regrade_stays_on_the_head_this_job_queued_for(monkeypatch, capsys):
     event, _ = human_pr_event(["docs/README.md"])
     moved = {"number": 12, "base": {"ref": "release-1.0", "sha": "c" * 40}, "head": {"sha": "9" * 40}}
@@ -2849,6 +2873,15 @@ def test_no_review_paths_keeps_the_qa_scope_alone():
     assert gate.parse_review(" , ") is None
     assert gate.parse_review("**,docs/**", "renovate[bot], loft-bot") == {
         "paths": ["**", "docs/**"], "exempt": {"renovate[bot]", "loft-bot"}}
+
+
+@pytest.mark.parametrize("path, conclusion", [("pkg/foo.go", "action_required"), ("docs/README.md", "success")])
+def test_review_scope_respects_narrow_path_patterns(monkeypatch, path, conclusion):
+    event, files = human_pr_event([path])
+    monkeypatch.setattr(gate, "gh_api", files_api(files))
+    review = gate.decide_scope(event, "o/r", "tok", QA_PATHS, "qa-review",
+                               review=gate.parse_review("pkg/**"))["checks"][0]
+    assert review["conclusion"] == conclusion
 
 
 def test_a_pr_under_a_review_path_waits_for_a_panel_review_of_this_commit(monkeypatch):
