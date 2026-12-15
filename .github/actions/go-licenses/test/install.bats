@@ -5,6 +5,7 @@
 # go-licenses.
 
 SCRIPT="$BATS_TEST_DIRNAME/../install.sh"
+ACTION="$BATS_TEST_DIRNAME/../action.yml"
 
 setup() {
   MOCK_DIR=$(mktemp -d)
@@ -62,4 +63,15 @@ github.com/google/go-licenses@latest" ]
 @test "fails when go install fails" {
   GO_LICENSES_VERSION=v2.0.1 GO_EXIT_CODE=1 run bash "$SCRIPT"
   [ "$status" -ne 0 ]
+}
+
+@test "install.sh is executable" {
+  [ -x "$SCRIPT" ]
+}
+
+@test "the action's install step runs install.sh with the go-licenses-version input" {
+  run grep -A4 '^    - name: Install go-licenses' "$ACTION"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'GO_LICENSES_VERSION: ${{ inputs.go-licenses-version }}'* ]]
+  [[ "$output" == *'run: ${{ github.action_path }}/install.sh'* ]]
 }
