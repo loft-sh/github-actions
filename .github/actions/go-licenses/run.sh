@@ -15,15 +15,13 @@ set -euo pipefail
 #   PACKAGE_MODE     "all" — pass ./... and --ignore flags to go-licenses.
 #                    "go-work" — enumerate workspace modules from go.work and
 #                    filter out ignored prefixes at the package list level.
-#                    Use this for go-licenses versions < v1.6.0 (no --ignore
-#                    flag) and for monorepos whose root does not compile.
+#                    Use this for monorepos whose root does not compile or
+#                    whose go.work lists more than one module.
 #   IGNORED_PACKAGES Comma-separated list of package path prefixes to skip.
-#                    In "all" mode they become --ignore flags (matching the
-#                    import path prefix). In "go-work" mode they are matched
-#                    as substrings against go.work DiskPaths, and also become
-#                    --ignore flags when the installed go-licenses lists that
-#                    flag in its help. A workspace module at "." has no import
-#                    path in its DiskPath, so only --ignore drops its packages.
+#                    They become --ignore flags (matching the import path
+#                    prefix), which needs go-licenses v1.6.0 or later. In
+#                    "go-work" mode they are also matched as substrings
+#                    against go.work DiskPaths.
 #
 # Check-mode variables:
 #   FAIL_ON_ERROR    "true" (default) or "false". When "false", non-zero exit
@@ -78,14 +76,9 @@ case "${PACKAGE_MODE}" in
       exit 1
     fi
     ARGS+=(${PKGS[@]+"${PKGS[@]}"})
-    if [ "${#IGNORE[@]}" -gt 0 ]; then
-      HELP=$(go-licenses "${SUBCOMMAND}" --help 2>&1 || true)
-      if [[ "${HELP}" == *"--ignore"* ]]; then
-        for prefix in "${IGNORE[@]}"; do
-          ARGS+=("--ignore" "${prefix}")
-        done
-      fi
-    fi
+    for prefix in ${IGNORE[@]+"${IGNORE[@]}"}; do
+      ARGS+=("--ignore" "${prefix}")
+    done
     ;;
   *)
     echo "::error::invalid PACKAGE_MODE '${PACKAGE_MODE}' (expected: all, go-work)" >&2

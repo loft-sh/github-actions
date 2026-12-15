@@ -17,19 +17,10 @@ setup() {
   echo "0" > "$GO_LICENSES_EXIT_CODE_FILE"
   : > "$GO_LICENSES_STDOUT_FILE"
 
-  # The default help lacks --ignore, like go-licenses v1.0.0.
-  export GO_LICENSES_HELP_FILE="$MOCK_DIR/go_licenses_help"
-  echo "Usage: licenses check <package> [flags]" > "$GO_LICENSES_HELP_FILE"
-
-  # Stub go-licenses: print the help fixture for `<subcommand> --help`;
-  # otherwise record its arguments, optionally emit stdout, exit with the
-  # configured exit code.
+  # Stub go-licenses: record its arguments, optionally emit stdout, exit with
+  # the configured exit code.
   cat > "$MOCK_DIR/go-licenses" <<'MOCK'
 #!/usr/bin/env bash
-if [ "$2" = "--help" ]; then
-  cat "$GO_LICENSES_HELP_FILE"
-  exit 0
-fi
 printf '%s\n' "$@" > "$GO_LICENSES_ARGS_FILE"
 if [ -s "$GO_LICENSES_STDOUT_FILE" ]; then
   cat "$GO_LICENSES_STDOUT_FILE"
@@ -124,7 +115,7 @@ JSON
 staging/src/github.com/loft-sh/api/..." ]
 }
 
-@test "go-work mode filters out DiskPaths matching ignored prefixes" {
+@test "go-work mode filters DiskPaths and passes --ignore for ignored prefixes" {
   cat > "$GO_WORK_JSON_FILE" <<'JSON'
 {"Use":[{"DiskPath":"."},{"DiskPath":"staging/src/github.com/loft-sh/api"},{"DiskPath":"staging/src/github.com/loft-sh/agentapi"}]}
 JSON
@@ -133,24 +124,9 @@ JSON
     run bash "$SCRIPT" check
   [ "$status" -eq 0 ]
   [ "$(cat "$GO_LICENSES_ARGS_FILE")" = "check
-./..." ]
-}
-
-@test "go-work mode passes --ignore when go-licenses supports it" {
-  cat > "$GO_WORK_JSON_FILE" <<'JSON'
-{"Use":[{"DiskPath":"."},{"DiskPath":"staging/src/github.com/loft-sh/api"}]}
-JSON
-  echo "      --ignore strings   Package path prefixes to be ignored." > "$GO_LICENSES_HELP_FILE"
-  PACKAGE_MODE=go-work \
-    IGNORED_PACKAGES="github.com/loft-sh,modernc.org/mathutil" \
-    run bash "$SCRIPT" check
-  [ "$status" -eq 0 ]
-  [ "$(cat "$GO_LICENSES_ARGS_FILE")" = "check
 ./...
 --ignore
-github.com/loft-sh
---ignore
-modernc.org/mathutil" ]
+github.com/loft-sh" ]
 }
 
 @test "go-work mode fails when all packages are filtered out" {
@@ -241,26 +217,7 @@ JSON
   [ "$(cat "$GO_LICENSES_ARGS_FILE")" = "report
 --template
 $MOCK_DIR/tpl.tmpl
-./..." ]
-}
-
-@test "report in go-work mode passes --ignore when go-licenses supports it" {
-  cat > "$GO_WORK_JSON_FILE" <<'JSON'
-{"Use":[{"DiskPath":"."},{"DiskPath":"./hack/version"}]}
-JSON
-  echo "      --ignore strings   Package path prefixes to be ignored." > "$GO_LICENSES_HELP_FILE"
-  touch "$MOCK_DIR/tpl.tmpl"
-  PACKAGE_MODE=go-work \
-    IGNORED_PACKAGES="github.com/loft-sh" \
-    TEMPLATE_PATH="$MOCK_DIR/tpl.tmpl" \
-    OUTPUT_PATH="$MOCK_DIR/out.mdx" \
-    run bash "$SCRIPT" report
-  [ "$status" -eq 0 ]
-  [ "$(cat "$GO_LICENSES_ARGS_FILE")" = "report
---template
-$MOCK_DIR/tpl.tmpl
 ./...
-./hack/version/...
 --ignore
 github.com/loft-sh" ]
 }
