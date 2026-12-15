@@ -42,6 +42,14 @@ on:
         description: 'Comma-separated glob patterns of the QA-owned paths the review panel runs on. A PR that touches none of them passes both check-runs as out of scope.'
         type: string
         default: 'e2e*/**,staging/github.com/loft-sh/vcluster/e2e/**,.github/workflows/e2e*.yaml'
+      review-paths:
+        description: 'Comma-separated glob patterns (the qa-paths syntax) of paths whose commit needs a finished panel review before merge, on top of the QA-owned paths; any finished review passes there. Empty: only the QA-owned paths.'
+        type: string
+        default: ''
+      review-exempt-logins:
+        description: 'Comma-separated logins: a head one of them pushed to a PR one of them opened skips the review-paths review.'
+        type: string
+        default: ''
       qa-team:
         description: 'org/slug of the team asked for a review on /qa-review human.'
         type: string
@@ -177,6 +185,8 @@ jobs:
           backport-pass: ${{ inputs.backport-pass }}
           qa-team: ${{ inputs.qa-team }}
           qa-paths: ${{ inputs.qa-paths }}
+          review-paths: ${{ inputs.review-paths }}
+          review-exempt-logins: ${{ inputs.review-exempt-logins }}
           parked-paths: ${{ inputs.parked-paths }}
           check-name: ${{ inputs.check-name }}
           test-check-name: ${{ inputs.test-check-name }}

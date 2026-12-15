@@ -748,6 +748,30 @@ def test_main_bot_mode_falls_through_to_the_scope_check(tmp_path, monkeypatch, c
     assert "is not a trusted bot PR" in capsys.readouterr().out
 
 
+def test_main_bot_mode_reads_review_paths(tmp_path, monkeypatch):
+    event, files = human_pr_event(["pkg/foo.go"])
+    event_file = tmp_path / "event.json"
+    event_file.write_text(json.dumps(event))
+    for key, value in {"INPUT_MODE": "bot", "INPUT_REVIEW_PATHS": "**", "GITHUB_EVENT_PATH": str(event_file),
+                       "GITHUB_REPOSITORY": "o/r", "INPUT_GITHUB_TOKEN": "tok"}.items():
+        monkeypatch.setenv(key, value)
+    writes = []
+    def api(args, token, payload=None):
+        if "/compare/" in args[0]:
+            return {"files": [{"filename": f} for f in files]}
+        if args[0] == "repos/o/r/pulls/12":
+            return {"number": 12, "base": {"ref": "main", "sha": BASE}, "head": {"sha": HEAD}}
+        if payload is not None:
+            writes.append(payload)
+            return {"id": 1}
+        return {}
+    monkeypatch.setattr(gate, "gh_api", api)
+    assert gate.main() == 0
+    review = next(w for w in writes if w["name"] == "qa-review")
+    assert review["conclusion"] == "action_required"
+    assert "waiting for a panel review" in review["output"]["title"]
+
+
 def test_regrade_stays_on_the_head_this_job_queued_for(monkeypatch, capsys):
     event, _ = human_pr_event(["docs/README.md"])
     moved = {"number": 12, "base": {"ref": "release-1.0", "sha": "c" * 40}, "head": {"sha": "9" * 40}}
@@ -2776,7 +2800,8 @@ def test_sweep_writes_the_status_of_a_check_the_head_has_when_the_other_check_is
 BEFORE = "b" * 40
 
 
-def push_after_override(monkeypatch, files, behind_by=0, overridden=("qa-review", "qa-test-run"), action="synchronize"):
+def push_after_override(monkeypatch, files, behind_by=0, overridden=("qa-review", "qa-test-run"), action="synchronize",
+                        review=None):
     """The decision for a person's push on top of `BEFORE`, a head that carries an override."""
     event, _ = human_pr_event(files, action=action)
     event["before"] = BEFORE
@@ -2795,7 +2820,7 @@ def push_after_override(monkeypatch, files, behind_by=0, overridden=("qa-review"
         return {"files": [f if isinstance(f, dict) else {"filename": f} for f in files]}
     monkeypatch.setattr(gate, "gh_api", api)
     monkeypatch.setattr(gate, "pr_diff", lambda *a: "")
-    return gate.decide_pull_request(event, "o/r", "tok", BOTS, QA_PATHS, "qa-review")
+    return gate.decide_pull_request(event, "o/r", "tok", BOTS, QA_PATHS, "qa-review", review=review)
 
 
 def test_an_override_stays_after_a_push_that_changes_no_qa_owned_file(monkeypatch):
@@ -2837,3 +2862,205 @@ def test_a_verdict_tells_the_author_how_to_decline_a_finding():
     decision = gate.decide_review(review_event(body=marker(verdict="needs_human", classes="")), "loft-bot", "qa-review")
     assert decision["check"]["title"] == "QA review: reply in the panel's threads, then comment /qa-review human for a person to decide"
     assert "The panel does not read replies in its threads." in gate.decide_review(review_event(), "loft-bot", "qa-review")["check"]["summary"]
+
+
+# review-paths (ENGAI-170): a commit outside the QA-owned paths waits for a panel review of itself.
+REVIEW = gate.parse_review("**", "loft-bot,renovate[bot],ops-dependency-updater[bot]")
+
+
+def test_no_review_paths_keeps_the_qa_scope_alone():
+    assert gate.parse_review("", "loft-bot") is None
+    assert gate.parse_review(" , ") is None
+    assert gate.parse_review("**,docs/**", "renovate[bot], loft-bot") == {
+        "paths": ["**", "docs/**"], "exempt": {"renovate[bot]", "loft-bot"}}
+
+
+@pytest.mark.parametrize("path, conclusion", [("pkg/foo.go", "action_required"), ("docs/README.md", "success")])
+def test_review_scope_respects_narrow_path_patterns(monkeypatch, path, conclusion):
+    event, files = human_pr_event([path])
+    monkeypatch.setattr(gate, "gh_api", files_api(files))
+    review = gate.decide_scope(event, "o/r", "tok", QA_PATHS, "qa-review",
+                               review=gate.parse_review("pkg/**"))["checks"][0]
+    assert review["conclusion"] == conclusion
+
+
+def test_a_pr_under_a_review_path_waits_for_a_panel_review_of_this_commit(monkeypatch):
+    event, files = human_pr_event(["pkg/foo.go", "docs/README.md"])
+    monkeypatch.setattr(gate, "gh_api", files_api(files))
+    review, test_run = gate.decide_scope(event, "o/r", "tok", QA_PATHS, "qa-review", review=REVIEW)["checks"]
+    assert (review["name"], review["conclusion"], review["external_id"]) == ("qa-review", "action_required", gate.SCOPE_EXTERNAL_ID)
+    assert review["title"] == "QA review: waiting for a panel review of this commit, comment /vcluster-review"
+    assert "2 changed file(s) under a review path" in review["summary"]
+    assert "any finished review passes this check" in review["summary"]
+    assert gate.OUTSIDE_NOTE not in review["summary"]  # no association in this event: no outside note
+    # No QA-owned path: no new e2e spec for a run to grade, whatever the panel says.
+    assert (test_run["name"], test_run["conclusion"], test_run["external_id"]) == ("qa-test-run", "success", gate.SCOPE_EXTERNAL_ID)
+    assert test_run["title"] == f"QA test run: out of scope, no QA-owned path (base main@{BASE[:7]})"
+
+
+def test_a_draft_under_a_review_path_still_asks_for_the_comment(monkeypatch):
+    # The dispatcher starts the panel on QA-owned paths only, so leaving draft starts nothing here.
+    event, files = human_pr_event(["pkg/foo.go"])
+    event["pull_request"]["draft"] = True
+    monkeypatch.setattr(gate, "gh_api", files_api(files))
+    review = gate.decide_scope(event, "o/r", "tok", QA_PATHS, "qa-review", review=REVIEW)["checks"][0]
+    assert review["title"] == "QA review: waiting for a panel review of this commit, comment /vcluster-review"
+
+
+def test_a_qa_owned_path_keeps_the_qa_wording_when_review_paths_are_set(monkeypatch):
+    event, files = human_pr_event(["pkg/foo.go", "e2e/a.go"])
+    monkeypatch.setattr(gate, "gh_api", files_api(files))
+    review = gate.decide_scope(event, "o/r", "tok", QA_PATHS, "qa-review", review=REVIEW)["checks"][0]
+    assert review["title"] == "QA review: waiting for the panel review, comment /vcluster-review"
+
+
+@pytest.mark.parametrize("association, noted", [
+    ("CONTRIBUTOR", True), ("FIRST_TIME_CONTRIBUTOR", True), ("NONE", True),
+    ("MEMBER", False), ("OWNER", False), ("COLLABORATOR", False),
+])
+@pytest.mark.parametrize("path", ["pkg/foo.go", "e2e/a.go"])
+def test_an_outside_pr_tells_the_member_to_read_the_new_commits_first(monkeypatch, association, noted, path):
+    # Only a member's /vcluster-review starts the panel on an outside PR, and the review runs on
+    # the head as it is when it starts: the waiting check reminds that member to read it first.
+    event, files = human_pr_event([path])
+    event["pull_request"]["author_association"] = association
+    monkeypatch.setattr(gate, "gh_api", files_api(files))
+    review = gate.decide_scope(event, "o/r", "tok", QA_PATHS, "qa-review", review=REVIEW)["checks"][0]
+    assert (gate.OUTSIDE_NOTE in review["summary"]) is noted
+
+
+@pytest.mark.parametrize("author, sender, waits", [
+    ("renovate[bot]", "renovate[bot]", False),   # the bot's own head of its own PR
+    ("renovate[bot]", "ops-dependency-updater[bot]", False),  # the updater app's push to a Renovate PR
+    ("loft-bot", "loft-bot", False),
+    ("renovate[bot]", "roehrijn", True),          # a person pushed to the bot's PR
+    ("roehrijn", "loft-bot", True),               # the bot pushed to a person's PR
+    ("ai-agents-rw[bot]", "ai-agents-rw[bot]", True),  # not exempt: an agent's code gets the panel
+])
+def test_only_an_exempt_login_s_own_head_skips_the_panel_review(monkeypatch, author, sender, waits):
+    event, files = human_pr_event(["go.mod", "go.sum"], action="synchronize")
+    event["pull_request"]["user"] = {"login": author}
+    event["sender"] = {"login": sender}
+    monkeypatch.setattr(gate, "gh_api", files_api(files))
+    review = gate.decide_scope(event, "o/r", "tok", QA_PATHS, "qa-review", review=REVIEW)["checks"][0]
+    assert (review["conclusion"] == "action_required") is waits
+    if not waits:
+        assert review["title"].startswith("QA review: out of scope, no QA-owned path")
+        assert f"@{author} opened it and @{sender} pushed this head" in review["summary"]
+
+
+def test_an_app_pr_gets_no_outside_note(monkeypatch):
+    # Renovate's PRs carry the association NONE; a person's push to one still waits, without the note.
+    event, files = human_pr_event(["go.mod"], action="synchronize")
+    event["pull_request"].update(user={"login": "renovate[bot]", "type": "Bot"}, author_association="NONE")
+    monkeypatch.setattr(gate, "gh_api", files_api(files))
+    review = gate.decide_scope(event, "o/r", "tok", QA_PATHS, "qa-review", review=REVIEW)["checks"][0]
+    assert review["conclusion"] == "action_required" and gate.OUTSIDE_NOTE not in review["summary"]
+
+
+def test_an_exempt_bot_pr_under_a_qa_owned_path_still_waits_for_the_panel(monkeypatch):
+    event, files = human_pr_event(["e2e/go.mod"])
+    event["pull_request"]["user"] = event["sender"] = {"login": "renovate[bot]"}
+    monkeypatch.setattr(gate, "gh_api", files_api(files))
+    review = gate.decide_scope(event, "o/r", "tok", QA_PATHS, "qa-review", review=REVIEW)["checks"][0]
+    assert review["conclusion"] == "action_required"
+
+
+def test_a_vendored_file_alone_needs_no_panel_review(monkeypatch):
+    event, files = human_pr_event(["vendor/github.com/x/y.go"])
+    monkeypatch.setattr(gate, "gh_api", files_api(files))
+    review = gate.decide_scope(event, "o/r", "tok", QA_PATHS, "qa-review", review=REVIEW)["checks"][0]
+    assert review["conclusion"] == "success"
+
+
+def test_a_retarget_into_a_review_path_takes_the_out_of_scope_pass_back(monkeypatch):
+    event, api = retarget_event(["pkg/foo.go"], gate.SCOPE_EXTERNAL_ID)
+    monkeypatch.setattr(gate, "gh_api", api)
+    decision = gate.decide_scope(event, "o/r", "tok", QA_PATHS, "qa-review", review=REVIEW)
+    assert [c["conclusion"] for c in decision["checks"]] == ["action_required", "action_required"]
+    assert decision["checks"][0]["title"] == "QA review: 1 file(s) in scope after retarget to release-1.0, the panel decides"
+
+
+def review_scope_api(files, check_runs=(), compare_fails=False):
+    """review_api plus the compare of the PR base with the reviewed head, for the review tier."""
+    api = review_api(check_runs=check_runs, files=[{"filename": f} for f in files])
+    def fake(args, token, payload=None):
+        if compare_fails and "/compare/" in args[0] and payload is None:
+            raise gate.GateError("gh api compare failed: 500")
+        return api(args, token, payload)
+    fake.writes = api.writes
+    return fake
+
+
+WAITING = {"app": {"slug": "github-actions"}, "id": 7, "status": "completed", "conclusion": "action_required",
+           "external_id": "qa-review-gate:scope^main",
+           "output": {"title": "QA review: waiting for a panel review of this commit, comment /vcluster-review", "summary": "s"}}
+
+
+@pytest.mark.parametrize("verdict, classes, conclusion, found", [
+    ("pass", "a:0,b:0,c:0,d:0", "success", "no blocking finding"),
+    ("block", "a:1,b:0,c:2,d:0", "success", "advice: 1 need a test, 2 no test"),
+    ("needs_human", "a:0,b:1,c:0,d:0", "success", "a weak-test question in its threads"),
+    ("not_run", "", "action_required", None),
+])
+def test_a_finished_panel_review_passes_a_review_path_pr(monkeypatch, verdict, classes, conclusion, found):
+    api = review_scope_api(["pkg/foo.go"], check_runs=[WAITING])
+    monkeypatch.setattr(gate, "gh_api", api)
+    decision = gate.collect_review(review_event(body=marker(verdict=verdict, classes=classes)), "o/r", "tok",
+                                   "loft-bot", "qa-review", "qa-test-run", QA_PATHS, REVIEW)
+    review, test_run = decision["checks"]
+    assert (review["name"], review["conclusion"], review["head_sha"]) == ("qa-review", conclusion, HEAD)
+    assert (test_run["name"], test_run["conclusion"]) == ("qa-test-run", "success")
+    assert decision["assign_author"] is False  # needs_human is advice here, not a hand-back
+    if found:
+        assert review["title"] == f"QA review: the panel reviewed this commit ({found})"
+        assert review["external_id"] == gate.VERDICT_EXTERNAL_ID
+        assert "Review: https://github.com/o/r/pull/1#pullrequestreview-9" in review["summary"]
+    gate.apply(decision, "o/r", "tok", "", "https://run")
+    posts = [p for a, p in api.writes if a == "repos/o/r/check-runs"]
+    assert [(p["name"], p["conclusion"]) for p in posts] == [("qa-review", conclusion), ("qa-test-run", "success")]
+
+
+def test_a_rebase_skip_review_passes_the_new_head(monkeypatch):
+    # Phase 2.4 of the panel lead: an unchanged patch after a rebase carries the prior verdict
+    # to the new head in a review by the panel login, with that head's marker.
+    body = (f"Review run: rebase-skip, head {HEAD}\nPrior QA verdict: block, review https://x\n\n"
+            f"<!-- qa-review verdict=block classes=a:0,b:0,c:1,d:0 head={HEAD} base=main -->")
+    monkeypatch.setattr(gate, "gh_api", review_scope_api(["pkg/foo.go"], check_runs=[WAITING]))
+    decision = gate.collect_review(review_event(body=body), "o/r", "tok", "loft-bot", "qa-review", "qa-test-run",
+                                   QA_PATHS, REVIEW)
+    assert decision["checks"][0]["conclusion"] == "success"
+
+
+def test_a_qa_owned_pr_keeps_the_qa_verdict_when_review_paths_are_set(monkeypatch):
+    monkeypatch.setattr(gate, "gh_api", review_scope_api(["pkg/foo.go", "e2e/a.go"], check_runs=[WAITING]))
+    decision = gate.collect_review(review_event(), "o/r", "tok", "loft-bot", "qa-review", "qa-test-run",
+                                   QA_PATHS, REVIEW)
+    assert decision["checks"][0]["conclusion"] == "failure"
+    assert decision["checks"][0]["title"] == "QA review: blocked (1 weak test, 2 no test)"
+
+
+def test_an_unlisted_diff_is_graded_like_a_qa_owned_pr(monkeypatch):
+    # Fail closed: without the file list the gate cannot show that no QA-owned path changed.
+    monkeypatch.setattr(gate, "gh_api", review_scope_api(["pkg/foo.go"], check_runs=[WAITING], compare_fails=True))
+    monkeypatch.setattr(gate, "pr_diff", lambda *a, **k: "")
+    decision = gate.collect_review(review_event(), "o/r", "tok", "loft-bot", "qa-review", "qa-test-run",
+                                   QA_PATHS, REVIEW)
+    assert decision["checks"][0]["conclusion"] == "failure"
+
+
+@pytest.mark.parametrize("event, why", [
+    (review_event(login="dev-x"), "review by dev-x, not the panel"),           # a forged marker from anyone else
+    (review_event(login="loft-bot", body="LGTM"), "carries no qa-review marker"),
+    (review_event(body=marker(verdict="pass", head=OTHER)), "marker is for bbbbbbb"),  # an older head
+])
+def test_a_review_path_pr_ignores_forged_stale_or_missing_markers(monkeypatch, event, why):
+    monkeypatch.setattr(gate, "gh_api", review_scope_api(["pkg/foo.go"], check_runs=[WAITING]))
+    decision = gate.collect_review(event, "o/r", "tok", "loft-bot", "qa-review", "qa-test-run", QA_PATHS, REVIEW)
+    assert why in decision["skip"]
+
+
+def test_an_override_does_not_carry_past_a_push_under_a_review_path(monkeypatch):
+    decision = push_after_override(monkeypatch, ["pkg/storage/controller.go"], review=REVIEW)
+    assert all(c["external_id"] == gate.SCOPE_EXTERNAL_ID for c in decision["checks"])
+    assert decision["checks"][0]["conclusion"] == "action_required"
