@@ -14,6 +14,7 @@ setup() {
   cat > "$MOCK_DIR/go" <<'MOCK'
 #!/usr/bin/env bash
 printf '%s\n' "$@" > "$GO_ARGS_FILE"
+exit "${GO_EXIT_CODE:-0}"
 MOCK
   chmod +x "$MOCK_DIR/go"
 
@@ -24,8 +25,8 @@ teardown() {
   rm -rf "$MOCK_DIR"
 }
 
-@test "fails without GO_LICENSES_VERSION" {
-  run bash "$SCRIPT"
+@test "fails with an empty GO_LICENSES_VERSION" {
+  GO_LICENSES_VERSION= run bash "$SCRIPT"
   [ "$status" -ne 0 ]
   [[ "$output" == *"GO_LICENSES_VERSION"* ]]
 }
@@ -56,4 +57,9 @@ github.com/google/go-licenses/v2@v2.0.0-alpha.1" ]
   [ "$status" -eq 0 ]
   [ "$(cat "$GO_ARGS_FILE")" = "install
 github.com/google/go-licenses@latest" ]
+}
+
+@test "fails when go install fails" {
+  GO_LICENSES_VERSION=v2.0.1 GO_EXIT_CODE=1 run bash "$SCRIPT"
+  [ "$status" -ne 0 ]
 }
