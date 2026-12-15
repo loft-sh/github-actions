@@ -53,6 +53,14 @@ inputs:
     description: 'Comma-separated glob patterns of the QA-owned paths the review panel runs on. A PR that touches none of them passes both check-runs as out of scope.'
     required: false
     default: 'e2e*/**,staging/github.com/loft-sh/vcluster/e2e/**,.github/workflows/e2e*.yaml'
+  review-paths:
+    description: 'Comma-separated glob patterns (the qa-paths syntax) of paths whose commit needs a finished panel review before merge, on top of the QA-owned paths. Outside the QA-owned paths the panel does not start by itself (the author comments /vcluster-review), any finished review passes qa-review and qa-test-run passes as out of scope. Empty: only the QA-owned paths, as before.'
+    required: false
+    default: ''
+  review-exempt-logins:
+    description: 'Comma-separated logins whose own PRs skip the review-paths review on a head the login itself pushed (Renovate, a bump bot). A head anyone else pushed is reviewed. QA-owned paths still wait for the panel.'
+    required: false
+    default: ''
   parked-paths:
     description: 'Comma-separated glob patterns (the qa-paths syntax) of e2e suites that no CI runs. New specs in a file under one are not required by the test-run check. Empty: every new spec is required.'
     required: false
@@ -124,6 +132,8 @@ runs:
         INPUT_BACKPORT_PASS: ${{ inputs.backport-pass }}
         INPUT_QA_TEAM: ${{ inputs.qa-team }}
         INPUT_QA_PATHS: ${{ inputs.qa-paths }}
+        INPUT_REVIEW_PATHS: ${{ inputs.review-paths }}
+        INPUT_REVIEW_EXEMPT_LOGINS: ${{ inputs.review-exempt-logins }}
         INPUT_PARKED_PATHS: ${{ inputs.parked-paths }}
         INPUT_CHECK_NAME: ${{ inputs.check-name }}
         INPUT_TEST_CHECK_NAME: ${{ inputs.test-check-name }}
