@@ -20,7 +20,10 @@ set -euo pipefail
 #   IGNORED_PACKAGES Comma-separated list of package path prefixes to skip.
 #                    In "all" mode they become --ignore flags (matching the
 #                    import path prefix). In "go-work" mode they are matched
-#                    as substrings against go.work DiskPaths.
+#                    as substrings against go.work DiskPaths, and also become
+#                    --ignore flags when the installed go-licenses lists that
+#                    flag in its help. A workspace module at "." has no import
+#                    path in its DiskPath, so only --ignore drops its packages.
 #
 # Check-mode variables:
 #   FAIL_ON_ERROR    "true" (default) or "false". When "false", non-zero exit
@@ -75,6 +78,14 @@ case "${PACKAGE_MODE}" in
       exit 1
     fi
     ARGS+=(${PKGS[@]+"${PKGS[@]}"})
+    if [ "${#IGNORE[@]}" -gt 0 ]; then
+      HELP=$(go-licenses "${SUBCOMMAND}" --help 2>&1 || true)
+      if [[ "${HELP}" == *"--ignore"* ]]; then
+        for prefix in "${IGNORE[@]}"; do
+          ARGS+=("--ignore" "${prefix}")
+        done
+      fi
+    fi
     ;;
   *)
     echo "::error::invalid PACKAGE_MODE '${PACKAGE_MODE}' (expected: all, go-work)" >&2

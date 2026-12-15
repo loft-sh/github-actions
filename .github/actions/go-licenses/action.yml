@@ -18,7 +18,7 @@ inputs:
     required: false
     default: go.mod
   ignored-packages:
-    description: "Comma-separated package path prefixes to skip. In `all` mode these become `--ignore` flags; in `go-work` mode they are substring-matched against go.work DiskPaths."
+    description: "Comma-separated package path prefixes to skip. In `all` mode these become `--ignore` flags; in `go-work` mode they are substring-matched against go.work DiskPaths and also passed as `--ignore` flags when the installed go-licenses supports them."
     required: false
     default: github.com/loft-sh
   package-mode:
