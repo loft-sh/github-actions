@@ -58,7 +58,7 @@ inputs:
     required: false
     default: ''
   review-exempt-logins:
-    description: 'Comma-separated logins whose own PRs skip the review-paths review on a head the login itself pushed (Renovate, a bump bot). A head anyone else pushed is reviewed. QA-owned paths still wait for the panel.'
+    description: 'Comma-separated logins (Renovate, its dependency updater app, a bump bot): a head one of them pushed to a PR one of them opened skips the review-paths review. A head anyone else pushed is reviewed. QA-owned paths still wait for the panel.'
     required: false
     default: ''
   parked-paths:

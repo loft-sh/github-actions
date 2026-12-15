@@ -46,7 +46,7 @@ Event shapes, all read from GITHUB_EVENT_PATH:
   QA-owned paths only) and a green `qa-test-run`. Any finished panel review of the current head and
   base passes `qa-review` there, `block` included: the gate asks that the panel reviewed the commit,
   and only a QA-owned path lets the QA verdict block. `not_run` (a failed run) keeps it waiting. A
-  head that a `review-exempt-logins` login pushed to its own PR passes as out of scope.
+  head that a `review-exempt-logins` login pushed to a PR one of them opened passes as out of scope.
 
 Every decision is a plain dict so the tests never touch the network; `apply` is the only
 function that creates check-runs.
@@ -246,19 +246,23 @@ def parse_review(paths_text, exempt_text=""):
 
 def review_scope(files, review, pr, sender):
     """The files outside the QA-owned paths whose commit still needs a panel review before the
-    PR merges: those under `review-paths`, unless an exempt login opened the PR and pushed this
-    head itself. A head anyone else pushed to such a PR needs the review."""
+    PR merges: those under `review-paths`, unless an exempt login opened the PR and an exempt
+    login pushed this head (Renovate opens its PRs as renovate[bot], and a dependency updater
+    app may push the next head). A head anyone else pushed to such a PR needs the review."""
     if not review:
         return []
     author = (pr.get("user") or {}).get("login", "")
-    if author in review["exempt"] and sender == author:
+    if author in review["exempt"] and sender in review["exempt"]:
         return []
     return qa_owned(files, review["paths"])
 
 
 def outside_note(pr):
-    """The reminder for the member who triggers a review on a PR from outside the organization."""
+    """The reminder for the member who triggers a review on a PR from outside the organization.
+    An app's PR carries the association NONE too; it is no outside author."""
     association = pr.get("author_association")
+    if (pr.get("user") or {}).get("type") == "Bot":
+        return ""
     return f"\n\n{OUTSIDE_NOTE}" if association and association not in MEMBER_ASSOCIATIONS else ""
 
 
@@ -439,9 +443,9 @@ def decide_scope(event, repo, token, qa_paths, check_name, test_check="qa-test-r
 
 def exempt_note(review, pr, event):
     """Why a PR in `review-paths` passes anyway: an exempt login pushed this head to its own PR."""
-    author = (pr.get("user") or {}).get("login", "")
-    if review and author in review["exempt"] and (event.get("sender") or {}).get("login") == author:
-        return f" @{author} opened it and pushed this head, and its own heads need no panel review."
+    author, sender = (pr.get("user") or {}).get("login", ""), (event.get("sender") or {}).get("login", "")
+    if review and author in review["exempt"] and sender in review["exempt"]:
+        return f" @{author} opened it and @{sender} pushed this head: an exempt login's head needs no panel review."
     return ""
 
 

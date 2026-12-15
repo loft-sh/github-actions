@@ -47,7 +47,7 @@ on:
         type: string
         default: ''
       review-exempt-logins:
-        description: 'Comma-separated logins whose own PRs skip the review-paths review on a head the login itself pushed.'
+        description: 'Comma-separated logins: a head one of them pushed to a PR one of them opened skips the review-paths review.'
         type: string
         default: ''
       qa-team:

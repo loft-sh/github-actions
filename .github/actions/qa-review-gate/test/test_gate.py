@@ -2841,7 +2841,7 @@ def test_a_verdict_tells_the_author_how_to_decline_a_finding():
 
 
 # review-paths (ENGAI-170): a commit outside the QA-owned paths waits for a panel review of itself.
-REVIEW = gate.parse_review("**", "loft-bot,renovate[bot]")
+REVIEW = gate.parse_review("**", "loft-bot,renovate[bot],ops-dependency-updater[bot]")
 
 
 def test_no_review_paths_keeps_the_qa_scope_alone():
@@ -2898,6 +2898,7 @@ def test_an_outside_pr_tells_the_member_to_read_the_new_commits_first(monkeypatc
 
 @pytest.mark.parametrize("author, sender, waits", [
     ("renovate[bot]", "renovate[bot]", False),   # the bot's own head of its own PR
+    ("renovate[bot]", "ops-dependency-updater[bot]", False),  # the updater app's push to a Renovate PR
     ("loft-bot", "loft-bot", False),
     ("renovate[bot]", "roehrijn", True),          # a person pushed to the bot's PR
     ("roehrijn", "loft-bot", True),               # the bot pushed to a person's PR
@@ -2912,7 +2913,16 @@ def test_only_an_exempt_login_s_own_head_skips_the_panel_review(monkeypatch, aut
     assert (review["conclusion"] == "action_required") is waits
     if not waits:
         assert review["title"].startswith("QA review: out of scope, no QA-owned path")
-        assert f"@{author} opened it and pushed this head" in review["summary"]
+        assert f"@{author} opened it and @{sender} pushed this head" in review["summary"]
+
+
+def test_an_app_pr_gets_no_outside_note(monkeypatch):
+    # Renovate's PRs carry the association NONE; a person's push to one still waits, without the note.
+    event, files = human_pr_event(["go.mod"], action="synchronize")
+    event["pull_request"].update(user={"login": "renovate[bot]", "type": "Bot"}, author_association="NONE")
+    monkeypatch.setattr(gate, "gh_api", files_api(files))
+    review = gate.decide_scope(event, "o/r", "tok", QA_PATHS, "qa-review", review=REVIEW)["checks"][0]
+    assert review["conclusion"] == "action_required" and gate.OUTSIDE_NOTE not in review["summary"]
 
 
 def test_an_exempt_bot_pr_under_a_qa_owned_path_still_waits_for_the_panel(monkeypatch):
