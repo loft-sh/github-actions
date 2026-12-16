@@ -13,6 +13,10 @@ inputs:
     description: "Pass `-test` to govulncheck (include test files in the scan)."
     required: false
     default: "true"
+  working-directory:
+    description: "Directory of the Go module to scan, relative to the repository root. Set `go-version-file` to that module's go.mod too."
+    required: false
+    default: "."
   go-version-file:
     description: "Path to go.mod (or go.work) passed to actions/setup-go."
     required: false
@@ -73,6 +77,7 @@ runs:
     - name: Scan source code for known vulnerabilities
       id: govulncheck
       shell: bash
+      working-directory: ${{ inputs.working-directory }}
       env:
         SCAN_PATHS: ${{ inputs.scan-paths }}
         TEST_FLAG: ${{ inputs.test-flag }}

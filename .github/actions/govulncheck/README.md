@@ -20,6 +20,7 @@ On scheduled runs, posts a Slack notification via `ci-test-notify` when vulnerab
 |  slack-webhook-url  | string |  false   |                          |                         Slack incoming webhook URL for the <br>ci-test-notify action. Required when `notify: true` and <br>the workflow runs on `schedule`.                           |
 |      test-flag      | string |  false   |         `"true"`         |                                                            Pass `-test` to govulncheck (include test files in the scan).                                                              |
 |      test-name      | string |  false   |     `"govulncheck"`      |                                                                 Slack notification header (passed to ci-test-notify).                                                                 |
+|  working-directory  | string |  false   |          `"."`           |                         Directory of the Go module to <br>scan, relative to the repository <br>root. Set `go-version-file` to that <br>module's go.mod too.                           |
 
 <!-- AUTO-DOC-INPUT:END -->
 
@@ -74,6 +75,15 @@ jobs:
           private-repo: "true"
           gh-access-token: ${{ secrets.GH_ACCESS_TOKEN }}
           slack-webhook-url: ${{ secrets.SLACK_WEBHOOK_URL_CI_TESTS_ALERTS }}
+```
+
+Repo with a second Go module in a subdirectory: run one job per module and point each at its own directory and go.mod.
+
+```yaml
+      - uses: loft-sh/github-actions/.github/actions/govulncheck@govulncheck/v1
+        with:
+          working-directory: staging/example
+          go-version-file: staging/example/go.mod
 ```
 
 ## Notes
