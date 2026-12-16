@@ -48,8 +48,7 @@ STATS=$(jq -r '
     flaked: ([.[] | (.SpecReports // [])[] | select(.LeafNodeType == "It" and .State == "passed" and (.MaxFlakeAttempts // 0) > 1 and (.NumAttempts // 0) > 1)] | length),
     skipped: ([.[] | (.SpecReports // [])[] | select(.State == "skipped")] | length),
     pending: ([.[] | (.SpecReports // [])[] | select(.State == "pending")] | length),
-    total_specs: (.[0].PreRunStats.TotalSpecs // 0),
-    specs_to_run: (.[0].PreRunStats.SpecsThatWillRun // 0),
+    total_specs: ([.[] | .PreRunStats.TotalSpecs // 0] | add // 0),
     # Summed over every suite, not only the first: a focus can select specs in a later suite only.
     selected: ([.[] | .PreRunStats.SpecsThatWillRun // 0] | add // 0),
     runtime: ((.[0].RunTime // 0) / 1000000000 | floor)
@@ -62,7 +61,6 @@ SKIPPED_COUNT=$(echo "$STATS" | jq -r '.skipped')
 PENDING_COUNT=$(echo "$STATS" | jq -r '.pending')
 FLAKED_COUNT=$(echo "$STATS" | jq -r '.flaked')
 TOTAL_SPECS=$(echo "$STATS" | jq -r '.total_specs')
-SPECS_TO_RUN=$(echo "$STATS" | jq -r '.specs_to_run')
 RUNTIME=$(echo "$STATS" | jq -r '.runtime')
 SELECTED_COUNT=$(echo "$STATS" | jq -r '.selected')
 
@@ -82,7 +80,7 @@ SPEC_NOUN="specs"; [[ "$SELECTED_COUNT" -eq 1 ]] && SPEC_NOUN="spec"
   echo "failure-summary<<EOF"
 
   echo "*Test Results Summary:*"
-  echo "📊 Executed: ${SPECS_TO_RUN}/${TOTAL_SPECS} tests"
+  echo "📊 Selected: ${SELECTED_COUNT}/${TOTAL_SPECS} tests"
 
   if [[ "$FAILED_COUNT" -gt 0 ]]; then
     echo "❌ Failed: ${FAILED_COUNT}"
@@ -97,9 +95,9 @@ SPEC_NOUN="specs"; [[ "$SELECTED_COUNT" -eq 1 ]] && SPEC_NOUN="spec"
     if [[ "$FLAKED_COUNT" -gt 0 ]]; then
       # Not "All tests passed!" unqualified - some only passed on a retry, and
       # saying so here is the whole point of tracking them.
-      echo "✅ All tests passed (${PASSED_COUNT}/${SPECS_TO_RUN}), ${FLAKED_COUNT} only on a retry"
+      echo "✅ All tests passed (${PASSED_COUNT}/${SELECTED_COUNT}), ${FLAKED_COUNT} only on a retry"
     else
-      echo "✅ All tests passed! (${PASSED_COUNT}/${SPECS_TO_RUN})"
+      echo "✅ All tests passed! (${PASSED_COUNT}/${SELECTED_COUNT})"
     fi
   fi
 
