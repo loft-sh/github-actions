@@ -14,13 +14,13 @@ inputs:
     required: false
     default: "true"
   working-directory:
-    description: "Directory of the Go module to scan, relative to the repository root. Set `go-version-file` to that module's go.mod too."
+    description: "Directory of the Go module to scan, relative to the repository root."
     required: false
     default: "."
   go-version-file:
-    description: "Path to go.mod (or go.work) passed to actions/setup-go."
+    description: "Path to go.mod (or go.work) passed to actions/setup-go. Defaults to the go.mod in `working-directory`."
     required: false
-    default: go.mod
+    default: ""
   private-repo:
     description: "When true, configures a `git` credential helper for github.com with `gh-access-token` and sets `GOPRIVATE=github.com/loft-sh/*` so the scan can resolve private modules."
     required: false
@@ -39,7 +39,7 @@ inputs:
     required: false
     default: govulncheck
   notify:
-    description: "Send a Slack notification on vulnerabilities. Only fires on `schedule` events — PR/manual runs never notify."
+    description: "Send a Slack notification on vulnerabilities, or when the scan could not run. Only fires on `schedule` events — PR/manual runs never notify."
     required: false
     default: "true"
   gh-access-token:
@@ -66,7 +66,7 @@ runs:
     - name: Set up Go
       uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
       with:
-        go-version-file: ${{ inputs.go-version-file }}
+        go-version-file: ${{ inputs.go-version-file || format('{0}/go.mod', inputs.working-directory) }}
         cache-dependency-path: ${{ inputs.working-directory }}/go.sum
 
     - name: Install govulncheck
@@ -85,10 +85,11 @@ runs:
         GOPRIVATE: ${{ inputs.private-repo == 'true' && inputs.goprivate || '' }}
       run: ${{ github.action_path }}/run.sh
 
+    # A scan step skipped by an earlier failure (setup-go, install) still alerts.
     - name: Send Slack notification on vulnerabilities found
       if: >-
-        always() &&
-        steps.govulncheck.conclusion == 'failure' &&
+        always() && !cancelled() &&
+        steps.govulncheck.conclusion != 'success' &&
         inputs.notify == 'true' &&
         github.event_name == 'schedule'
       uses: loft-sh/github-actions/.github/actions/ci-test-notify@ci-test-notify/v1 # ci-test-notify/v1
@@ -97,6 +98,6 @@ runs:
         status: failure
         details: |
           ```
-          ${{ steps.govulncheck.outputs.report }}
+          ${{ steps.govulncheck.outputs.report || 'The scan did not finish. See the workflow run for the failing step.' }}
           ```
         webhook-url: ${{ inputs.slack-webhook-url }}
