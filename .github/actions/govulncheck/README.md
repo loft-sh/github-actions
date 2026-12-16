@@ -87,7 +87,7 @@ Repo with a second Go module in a subdirectory: run one job per module, each wit
 
 ## Notes
 
-The caller checks out its own source and controls `runs-on`, `timeout-minutes`, and fork-guarding at the job level. For large monorepos that need more memory/CPU, override `runs-on` with a larger runner label. Composite action steps cannot declare `timeout-minutes`, so set it on the caller job (10m is reasonable for most modules).
+The caller checks out its own source and controls `runs-on`, `timeout-minutes`, and fork-guarding at the job level. For large monorepos that need more memory/CPU, override `runs-on` with a larger runner label. Composite action steps cannot declare `timeout-minutes`, so set it on the caller job (10m is reasonable for most modules). A job that hits its timeout is cancelled and sends no Slack alert, so leave headroom.
 
 With `private-repo: true` the action writes a git credential helper for `https://github.com` to the runner's global git config, answering with `gh-access-token`. Later steps in the same job can fetch private loft-sh repos with it too. It replaces an `insteadOf` rewrite to `https://<token>@github.com/`, which broke on ubuntu-24.04 runner image 20261018.339: its curl strips credentials from the effective URL and git then drops the token (DEVOPS-1702).
 

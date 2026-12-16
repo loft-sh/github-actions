@@ -86,7 +86,7 @@ runs:
       run: ${{ github.action_path }}/run.sh
 
     # A scan step skipped by an earlier failure (setup-go, install) still alerts.
-    - name: Send Slack notification on vulnerabilities found
+    - name: Send Slack notification when the scan fails or cannot run
       if: >-
         always() && !cancelled() &&
         steps.govulncheck.conclusion != 'success' &&
