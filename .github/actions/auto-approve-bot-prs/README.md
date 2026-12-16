@@ -118,6 +118,19 @@ job belongs to the linked run on the head. The caller job must therefore grant
       statuses: read
 ```
 
+Extra checks must also have tested the PR's current base. A retarget keeps the
+head SHA, so a `pull_request` run created before the base branch last changed
+tested the old base. The handler reads the PR's issue events
+(`base_ref_changed`, and `automatic_base_change_succeeded` when GitHub retargets
+after the old base was deleted), and only runs created after the latest one
+count. A rerun attempt keeps its run's creation time and event payload, so it
+counts only if the run itself does. vcluster-pro's `e2e-retarget.yaml` dispatches
+the replacement suite for the new base as a `workflow_dispatch` run, which never
+counts, so a retargeted backport is left for a person until a `pull_request` run
+(after a reopen, say) tests the new base. The issue events API needs
+`pull-requests: read` or `issues: read`; the caller's `pull-requests: write`
+covers it.
+
 The completion job declares no permissions of its own and runs with the caller
 job's grant. Callers that do not set `extra-required-checks` need no change.
 

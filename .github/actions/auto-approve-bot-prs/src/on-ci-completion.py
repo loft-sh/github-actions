@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import time
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
@@ -12,6 +13,9 @@ from urllib.parse import quote
 # The QA review gate (qa-review-gate/src/gate.py) publishes `qa-review` through GitHub Actions
 # and marks the pass it gives a head the bot made with this external id.
 QA_REVIEW, BOT_PASS, GITHUB_ACTIONS_APP = "qa-review", "qa-review-gate:bot", 15368
+# Issue events that record a pull request's base branch changing: by hand, or by
+# GitHub when the old base branch was deleted.
+RETARGET_EVENTS = frozenset({"base_ref_changed", "automatic_base_change_succeeded"})
 
 
 class Skip(Exception):
@@ -29,6 +33,7 @@ def operation(path, payload):
                            ("/branches/", "read branch protection"),
                            ("/check-runs", "read check runs"),
                            ("/statuses", "read commit statuses"),
+                           ("/events", "read pull request events"),
                            ("/reviews", "submit review" if payload is not None else "read reviews"),
                            ("/commits/", "find commit pull requests"),
                            ("/pulls", "read pull requests")):
@@ -160,8 +165,23 @@ def all_green(runs, statuses, extra_checks):
             raise Skip(f"status {context!r} is pending or unsuccessful on a branch without required checks")
 
 
-def pull_request_job(api, repo, sha, check, runs_by_id):
-    """Whether an Actions check run is a job of a pull_request workflow run on this head.
+def timestamp(value):
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def last_retarget(api, repo, number):
+    """When the PR's base branch last changed, or None if it never did.
+
+    A retarget keeps the head SHA, so check runs on the head stay in place, but a
+    pull_request run that started before it tested the head against the old base.
+    base_ref_changed is listed by the issue events API, not the timeline API."""
+    events = api.items(f"repos/{repo}/issues/{number}/events?per_page=100")
+    return max((timestamp(e["created_at"]) for e in events if e.get("event") in RETARGET_EVENTS),
+               default=None)
+
+
+def pull_request_run(api, repo, sha, check, runs_by_id):
+    """The pull_request workflow run on this head whose job published this Actions check run, or None.
 
     The run and job are read from the job URL GitHub Actions puts in details_url.
     A check run without that URL, or from another repository, does not count.
@@ -171,21 +191,21 @@ def pull_request_job(api, repo, sha, check, runs_by_id):
     match = re.fullmatch(rf"https://github\.com/{re.escape(repo)}/actions/runs/([0-9]+)/job/([0-9]+)",
                          check.get("details_url") or "", re.IGNORECASE)
     if not match:
-        return False
+        return None
     run_id, job_id = match.groups()
     job = api.api(f"repos/{repo}/actions/jobs/{job_id}")
     own = re.fullmatch(rf"https://api\.github\.com/repos/{re.escape(repo)}/check-runs/([0-9]+)",
                        job.get("check_run_url") or "", re.IGNORECASE)
     if (not own or int(own.group(1)) != check["id"]
             or str(job.get("run_id")) != run_id or job.get("head_sha") != sha):
-        return False
+        return None
     if run_id not in runs_by_id:
         runs_by_id[run_id] = api.api(f"repos/{repo}/actions/runs/{run_id}")
     run = runs_by_id[run_id]
-    return run.get("event") == "pull_request" and run.get("head_sha") == sha
+    return run if run.get("event") == "pull_request" and run.get("head_sha") == sha else None
 
 
-def passed(api, repo, sha, names, runs):
+def passed(api, repo, sha, names, runs, retargeted_at=None):
     """Caller-named GitHub Actions checks that must have run and passed on the head.
 
     Stricter than a required check: skipped does not count, because a job skipped
@@ -193,16 +213,29 @@ def passed(api, repo, sha, names, runs):
     app's check run with the same name cannot satisfy it. Only jobs of a
     pull_request workflow run count: a workflow_dispatch of the same workflow on
     the same head (a filtered /test-e2e command run, say) publishes a check with
-    the same name, may run a narrower suite, and may pass with failed tests."""
+    the same name, may run a narrower suite, and may pass with failed tests.
+
+    After a retarget (retargeted_at), only pull_request runs created after the base
+    last changed count. Earlier ones tested the old base, and a suite dispatched for
+    the new base (vcluster-pro's e2e-retarget.yaml) is a workflow_dispatch run, so a
+    retargeted PR is left for a person until a pull_request run tests the new base."""
     runs_by_id = {}
     for name in sorted(names):
         matching = [c for c in runs if c["name"] == name and c["app"]["id"] == GITHUB_ACTIONS_APP]
         if not matching:
             raise Skip(f"extra required check {name!r} has not run on this head")
-        matching = [c for c in matching if pull_request_job(api, repo, sha, c, runs_by_id)]
-        if not matching:
+        jobs = [(c, run) for c in matching
+                if (run := pull_request_run(api, repo, sha, c, runs_by_id)) is not None]
+        if not jobs:
             raise Skip(f"extra required check {name!r} has not run from a pull_request workflow on this head")
-        check = max(matching, key=rank)
+        if retargeted_at is not None:
+            # A rerun attempt keeps its run's created_at and event payload, so it
+            # retests the old base and stays excluded too.
+            jobs = [(c, run) for c, run in jobs if timestamp(run["created_at"]) > retargeted_at]
+            if not jobs:
+                raise Skip(f"extra required check {name!r} has no pull_request run since the base branch "
+                           "changed; a person approves a retargeted backport")
+        check = max((c for c, _ in jobs), key=rank)
         if check["status"] != "completed" or check["conclusion"] != "success":
             raise Skip(f"extra required check {name!r} is pending or has not passed")
 
@@ -245,8 +278,11 @@ def gate(api, repo, pr, extra_checks=frozenset()):
     runs, statuses = check_signals(api, repo, pr["head"]["sha"])
     commit_gate(requirements, runs, statuses, extra_checks)
     # Extra checks gate the tested head only: pull_request workflows report there,
-    # and the test-merge commit below may carry no run of them at all.
-    passed(api, repo, pr["head"]["sha"], extra_checks, runs)
+    # and the test-merge commit below may carry no run of them at all. They must
+    # also have tested the current base, so a retarget is read first.
+    if extra_checks:
+        passed(api, repo, pr["head"]["sha"], extra_checks, runs,
+               last_retarget(api, repo, pr["number"]))
     bot_pass(runs)
     # GitHub prefers test-merge results when they exist. Never fall back to a
     # green head if the current test merge has published non-green checks.

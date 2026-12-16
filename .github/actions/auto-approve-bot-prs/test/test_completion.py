@@ -48,9 +48,12 @@ class FakeGitHub:
         self.login = "approver"
         # Workflow runs by id. Run 1 is the pull_request suite on the head; run 2 a
         # workflow_dispatch of the same workflow, such as a filtered /test-e2e run.
-        self.workflow_runs = {"1": {"event": "pull_request", "head_sha": SHA},
-                              "2": {"event": "workflow_dispatch", "head_sha": SHA}}
+        self.workflow_runs = {"1": {"event": "pull_request", "head_sha": SHA, "created_at": "2026-11-17T09:50:00Z"},
+                              "2": {"event": "workflow_dispatch", "head_sha": SHA, "created_at": "2026-11-17T09:55:00Z"}}
         self.run_reads = []
+        # Issue events on the PR, which carry base_ref_changed when it is retargeted.
+        self.events = []
+        self.event_reads = 0
         # Job records by id. By default a job is the one each check run's details_url
         # names, and its record names that check run as its own, as GitHub Actions does.
         self.jobs = {}
@@ -103,6 +106,9 @@ class FakeGitHub:
             return self.runs
         if "/statuses?" in path:
             return self.statuses
+        if path == f"repos/{REPO}/issues/123/events?per_page=100":
+            self.event_reads += 1
+            return copy.deepcopy(self.events)
         if "/reviews?" in path:
             return self.reviews
         if "/commits/" in path and "/pulls?" in path:
@@ -540,6 +546,93 @@ class CompletionTests(unittest.TestCase):
             self.evaluate_with_e2e()
         self.assertEqual(self.api.writes, [])
 
+    def retarget(self, at="2026-11-17T10:30:00Z", event="base_ref_changed"):
+        self.api.events = [{"event": "labeled", "created_at": "2026-11-17T09:00:00Z"},
+                           {"event": event, "created_at": at},
+                           {"event": "head_ref_force_pushed", "created_at": "2026-11-17T09:40:00Z"}]
+
+    def test_e2e_pass_from_the_old_target_leaves_a_retargeted_pr_unapproved(self):
+        # A retarget keeps the head SHA, so the pull_request E2E pass on it tested the
+        # old base. The suite vcluster-pro's e2e-retarget.yaml dispatches for the new
+        # base is a workflow_dispatch run, which never counts, so a person approves.
+        cases = [("pass from the old target", [check(E2E, id=2)], {}),
+                 ("plus a passing retarget dispatch", [check(E2E, id=2), check(E2E, id=3, run=2)],
+                  {"2": "2026-11-17T10:31:00Z"}),
+                 ("retarget after the old base was deleted", [check(E2E, id=2)],
+                  {"event": "automatic_base_change_succeeded"}),
+                 ("retarget in the same second the run was created", [check(E2E, id=2)],
+                  {"at": "2026-11-17T09:50:00Z"}),
+                 ("retarget while the run was in progress", [check(E2E, id=2)],
+                  {"at": "2026-11-17T09:51:00+00:00"})]
+        for name, e2e_runs, change in cases:
+            with self.subTest(name):
+                self.api = FakeGitHub()
+                self.retarget(change.get("at", "2026-11-17T10:30:00Z"), change.get("event", "base_ref_changed"))
+                if "2" in change:
+                    self.api.workflow_runs["2"]["created_at"] = change["2"]
+                self.api.runs = [check()] + e2e_runs
+                self.evaluate_with_e2e()
+                self.assertEqual(self.api.writes, [])
+                completion.reconcile(self.api, self.api, REPO, {"loft-bot"}, set(), E2E_GATE)
+                self.assertEqual(self.api.writes, [])
+
+    def test_only_the_last_retarget_counts(self):
+        # Run 1 was created after the first retarget but before the second, so it
+        # tested a base the PR no longer targets.
+        self.api.events = [{"event": "base_ref_changed", "created_at": "2026-11-17T09:40:00Z"},
+                           {"event": "base_ref_changed", "created_at": "2026-11-17T10:30:00Z"}]
+        self.api.runs.append(check(E2E, id=2))
+        self.evaluate_with_e2e()
+        self.assertEqual(self.api.writes, [])
+        self.api.events = self.api.events[:1]
+        self.evaluate_with_e2e()
+        self.assertEqual(len(self.api.writes), 1)
+
+    def test_retargeted_pr_is_approved_after_a_pull_request_e2e_on_the_new_base(self):
+        # A pull_request run created after the last retarget (a reopen, say) tested
+        # the current base. Its pass counts, and the old base's failure no longer does.
+        self.retarget()
+        self.api.workflow_runs["3"] = {"event": "pull_request", "head_sha": SHA,
+                                       "created_at": "2026-11-17T10:45:00Z"}
+        self.api.runs = [check(), check(E2E, "failure", id=2), check(E2E, id=4, run=3)]
+        self.evaluate_with_e2e()
+        self.assertEqual(len(self.api.writes), 1)
+        self.api = FakeGitHub()
+        self.retarget()
+        self.api.workflow_runs["3"] = {"event": "pull_request", "head_sha": SHA,
+                                       "created_at": "2026-11-17T10:45:00Z"}
+        self.api.runs = [check(), check(E2E, id=2), check(E2E, "failure", id=4, run=3)]
+        self.evaluate_with_e2e()
+        self.assertEqual(self.api.writes, [])
+
+    def test_other_pr_events_do_not_hold_approval(self):
+        self.api.events = [{"event": "labeled", "created_at": "2026-11-17T11:00:00Z"},
+                           {"event": "head_ref_force_pushed", "created_at": "2026-11-17T11:00:00Z"},
+                           {"event": "automatic_base_change_failed", "created_at": "2026-11-17T11:00:00Z"}]
+        self.api.runs.append(check(E2E, id=2))
+        self.evaluate_with_e2e()
+        self.assertEqual(len(self.api.writes), 1)
+
+    def test_pr_event_read_failure_blocks_approval(self):
+        self.api.runs.append(check(E2E, id=2))
+        self.api.fail_path = "/events?"
+        with self.assertRaises(RuntimeError):
+            self.evaluate_with_e2e()
+        self.assertEqual(self.api.writes, [])
+
+    def test_pr_events_are_read_only_with_extra_checks(self):
+        self.retarget()
+        self.evaluate()
+        self.assertEqual(len(self.api.writes), 1)
+        self.assertEqual(self.api.event_reads, 0)
+
+    def test_pr_event_error_names_the_operation(self):
+        error = subprocess.CalledProcessError(1, ["gh"], stderr="body (HTTP 403)")
+        with patch.object(completion.subprocess, "run", side_effect=error):
+            with self.assertRaises(completion.ApiFailure) as caught:
+                completion.GitHub("secret").api(f"repos/{REPO}/issues/123/events?per_page=100", paginate=True)
+        self.assertEqual(str(caught.exception), "gh api: read pull request events: HTTP 403")
+
     def unprotected(self):
         self.api.protection = {"enabled": False}
 
@@ -576,6 +669,13 @@ class CompletionTests(unittest.TestCase):
                 self.api.runs, self.api.statuses = runs, statuses
                 self.evaluate_with_e2e()
                 self.assertEqual(len(self.api.writes), approvals)
+
+    def test_branch_without_required_checks_leaves_a_retargeted_pr_unapproved(self):
+        self.unprotected()
+        self.retarget()
+        self.api.runs = [check(), check(E2E, id=2)]
+        self.evaluate_with_e2e()
+        self.assertEqual(self.api.writes, [])
 
     def test_branch_without_required_checks_is_refused_without_extra_checks(self):
         self.unprotected()
