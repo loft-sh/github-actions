@@ -19,7 +19,7 @@ set -euo pipefail
 #                    whose go.work lists more than one module.
 #   IGNORED_PACKAGES Comma-separated list of package path prefixes to skip.
 #                    They become --ignore flags (matching the import path
-#                    prefix), which needs go-licenses v1.6.0 or later. In
+#                    prefix), which needs go-licenses v1.2.0 or later. In
 #                    "go-work" mode they are also matched as substrings
 #                    against go.work DiskPaths.
 #
