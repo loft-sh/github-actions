@@ -48,8 +48,9 @@ STATS=$(jq -r '
     flaked: ([.[] | (.SpecReports // [])[] | select(.LeafNodeType == "It" and .State == "passed" and (.MaxFlakeAttempts // 0) > 1 and (.NumAttempts // 0) > 1)] | length),
     skipped: ([.[] | (.SpecReports // [])[] | select(.State == "skipped")] | length),
     pending: ([.[] | (.SpecReports // [])[] | select(.State == "pending")] | length),
-    total_specs: (.[0].PreRunStats.TotalSpecs // 0),
-    specs_to_run: (.[0].PreRunStats.SpecsThatWillRun // 0),
+    total_specs: ([.[] | .PreRunStats.TotalSpecs // 0] | add // 0),
+    # Summed over every suite, not only the first: a focus can select specs in a later suite only.
+    selected: ([.[] | .PreRunStats.SpecsThatWillRun // 0] | add // 0),
     runtime: ((.[0].RunTime // 0) / 1000000000 | floor)
   }
 ' "$REPORT_FILE")
@@ -60,25 +61,43 @@ SKIPPED_COUNT=$(echo "$STATS" | jq -r '.skipped')
 PENDING_COUNT=$(echo "$STATS" | jq -r '.pending')
 FLAKED_COUNT=$(echo "$STATS" | jq -r '.flaked')
 TOTAL_SPECS=$(echo "$STATS" | jq -r '.total_specs')
-SPECS_TO_RUN=$(echo "$STATS" | jq -r '.specs_to_run')
 RUNTIME=$(echo "$STATS" | jq -r '.runtime')
+SELECTED_COUNT=$(echo "$STATS" | jq -r '.selected')
+
+# What the selected specs said when they skipped themselves at run time (Skip() in a
+# BeforeAll or the spec body). A spec the filters left out is skipped with no message.
+# First line of each distinct message, so the annotation and the summary stay one line.
+SKIP_REASON=$(jq -r '
+  [.[] | (.SpecReports // [])[]
+    | select(.LeafNodeType == "It" and .State == "skipped")
+    | ((.Failure.Message // "") + "\n" | split("\n")[0] | gsub("\r"; "") | gsub("^\\s+|\\s+$"; ""))
+    | select(. != "")]
+  | unique | join("; ") | .[0:300]
+' "$REPORT_FILE")
+SPEC_NOUN="specs"; [[ "$SELECTED_COUNT" -eq 1 ]] && SPEC_NOUN="spec"
 
 {
   echo "failure-summary<<EOF"
 
   echo "*Test Results Summary:*"
-  echo "📊 Executed: ${SPECS_TO_RUN}/${TOTAL_SPECS} tests"
+  echo "📊 Selected: ${SELECTED_COUNT}/${TOTAL_SPECS} tests"
 
   if [[ "$FAILED_COUNT" -gt 0 ]]; then
     echo "❌ Failed: ${FAILED_COUNT}"
     echo "✅ Passed: ${PASSED_COUNT}"
+  elif [[ "$PASSED_COUNT" -eq 0 && "$SELECTED_COUNT" -gt 0 ]]; then
+    # Selected, then skipped at run time: nothing was tested, so not "All tests passed!".
+    echo "⏭️ Nothing ran: the ${SELECTED_COUNT} selected ${SPEC_NOUN} skipped at run time"
+    if [[ -n "$SKIP_REASON" ]]; then
+      echo "   Reason: ${SKIP_REASON}"
+    fi
   else
     if [[ "$FLAKED_COUNT" -gt 0 ]]; then
       # Not "All tests passed!" unqualified - some only passed on a retry, and
       # saying so here is the whole point of tracking them.
-      echo "✅ All tests passed (${PASSED_COUNT}/${SPECS_TO_RUN}), ${FLAKED_COUNT} only on a retry"
+      echo "✅ All tests passed (${PASSED_COUNT}/${SELECTED_COUNT}), ${FLAKED_COUNT} only on a retry"
     else
-      echo "✅ All tests passed! (${PASSED_COUNT}/${SPECS_TO_RUN})"
+      echo "✅ All tests passed! (${PASSED_COUNT}/${SELECTED_COUNT})"
     fi
   fi
 
@@ -117,11 +136,18 @@ echo "Summary generated (Failed: ${FAILED_COUNT}, Passed: ${PASSED_COUNT})"
 
 # Ginkgo exits 0 when a focus matches nothing. A focused run must not become green
 # without executing a spec, whether the focus came from a caller or a failed-only rerun.
+# The policy is the same when the focus did select specs and they all skipped themselves,
+# but the message is not: there the focus was right and the run lacked what the specs need.
 if [[ "${FOCUS_ACTIVE:-false}" == "true" && "$((PASSED_COUNT + FAILED_COUNT))" -eq 0 ]]; then
-  if [[ "${EMPTY_SELECTION_CONCLUSION:-failure}" == "neutral" ]]; then
-    echo "::warning::This focus matched no specs; reporting a neutral empty selection"
+  if [[ "$SELECTED_COUNT" -gt 0 ]]; then
+    EMPTY_REASON="The focus selected ${SELECTED_COUNT} ${SPEC_NOUN} and every one skipped itself at run time${SKIP_REASON:+: ${SKIP_REASON}}"
   else
-    echo "::error::This focus matched no specs"
+    EMPTY_REASON="This focus matched no specs"
+  fi
+  if [[ "${EMPTY_SELECTION_CONCLUSION:-failure}" == "neutral" ]]; then
+    echo "::warning::${EMPTY_REASON}; reporting a neutral empty selection"
+  else
+    echo "::error::${EMPTY_REASON}"
     exit 1
   fi
 fi
