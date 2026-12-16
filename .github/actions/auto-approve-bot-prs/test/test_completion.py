@@ -563,47 +563,56 @@ class CompletionTests(unittest.TestCase):
                  ("retarget in the same second the run was created", [check(E2E, id=2)],
                   {"at": "2026-11-17T09:50:00Z"}),
                  ("retarget while the run was in progress", [check(E2E, id=2)],
-                  {"at": "2026-11-17T09:51:00+00:00"})]
+                  {"at": "2026-11-17T09:51:00+00:00"}),
+                 ("plus a passing pull_request run after the retarget",
+                  [check(E2E, id=2), check(E2E, id=4, run=3)], {"3": "2026-11-17T10:45:00Z"})]
         for name, e2e_runs, change in cases:
             with self.subTest(name):
                 self.api = FakeGitHub()
                 self.retarget(change.get("at", "2026-11-17T10:30:00Z"), change.get("event", "base_ref_changed"))
                 if "2" in change:
                     self.api.workflow_runs["2"]["created_at"] = change["2"]
+                if "3" in change:
+                    self.api.workflow_runs["3"] = {"event": "pull_request", "head_sha": SHA,
+                                                   "created_at": change["3"]}
                 self.api.runs = [check()] + e2e_runs
                 self.evaluate_with_e2e()
                 self.assertEqual(self.api.writes, [])
                 completion.reconcile(self.api, self.api, REPO, {"loft-bot"}, set(), E2E_GATE)
                 self.assertEqual(self.api.writes, [])
 
-    def test_only_the_last_retarget_counts(self):
-        # Run 1 was created after the first retarget but before the second, so it
-        # tested a base the PR no longer targets.
-        self.api.events = [{"event": "base_ref_changed", "created_at": "2026-11-17T09:40:00Z"},
-                           {"event": "base_ref_changed", "created_at": "2026-11-17T10:30:00Z"}]
+    def test_any_retarget_leaves_the_pr_unapproved(self):
+        # Run 1 was created after the retarget, but its creation time does not show
+        # which PR or base it tested, so an earlier retarget still holds approval.
+        cases = [("one retarget before the run", ["2026-11-17T09:40:00Z"]),
+                 ("two retargets before the run", ["2026-11-17T09:30:00Z", "2026-11-17T09:40:00Z"]),
+                 ("retargets before and after the run", ["2026-11-17T09:40:00Z", "2026-11-17T10:30:00Z"])]
+        for name, times in cases:
+            with self.subTest(name):
+                self.api = FakeGitHub()
+                self.api.events = [{"event": "base_ref_changed", "created_at": at} for at in times]
+                self.api.runs.append(check(E2E, id=2))
+                self.evaluate_with_e2e()
+                self.assertEqual(self.api.writes, [])
+        self.api = FakeGitHub()
         self.api.runs.append(check(E2E, id=2))
-        self.evaluate_with_e2e()
-        self.assertEqual(self.api.writes, [])
-        self.api.events = self.api.events[:1]
         self.evaluate_with_e2e()
         self.assertEqual(len(self.api.writes), 1)
 
-    def test_retargeted_pr_is_approved_after_a_pull_request_e2e_on_the_new_base(self):
-        # A pull_request run created after the last retarget (a reopen, say) tested
-        # the current base. Its pass counts, and the old base's failure no longer does.
+    def test_pull_request_e2e_after_a_retarget_does_not_count(self):
+        # A pull_request run created after the last retarget (a reopen, say) shares
+        # the head SHA with every PR on that commit, so nothing ties it to this PR's
+        # current base. A person approves, and no job or run is read to decide it.
         self.retarget()
         self.api.workflow_runs["3"] = {"event": "pull_request", "head_sha": SHA,
                                        "created_at": "2026-11-17T10:45:00Z"}
         self.api.runs = [check(), check(E2E, "failure", id=2), check(E2E, id=4, run=3)]
         self.evaluate_with_e2e()
-        self.assertEqual(len(self.api.writes), 1)
-        self.api = FakeGitHub()
-        self.retarget()
-        self.api.workflow_runs["3"] = {"event": "pull_request", "head_sha": SHA,
-                                       "created_at": "2026-11-17T10:45:00Z"}
-        self.api.runs = [check(), check(E2E, id=2), check(E2E, "failure", id=4, run=3)]
-        self.evaluate_with_e2e()
         self.assertEqual(self.api.writes, [])
+        completion.reconcile(self.api, self.api, REPO, {"loft-bot"}, set(), E2E_GATE)
+        self.assertEqual(self.api.writes, [])
+        self.assertEqual(self.api.job_reads, [])
+        self.assertEqual(self.api.run_reads, [])
 
     def test_other_pr_events_do_not_hold_approval(self):
         self.api.events = [{"event": "labeled", "created_at": "2026-11-17T11:00:00Z"},

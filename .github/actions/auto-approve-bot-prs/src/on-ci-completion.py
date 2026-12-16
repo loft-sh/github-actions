@@ -5,7 +5,6 @@ import os
 import re
 import subprocess
 import time
-from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
@@ -165,19 +164,17 @@ def all_green(runs, statuses, extra_checks):
             raise Skip(f"status {context!r} is pending or unsuccessful on a branch without required checks")
 
 
-def timestamp(value):
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
-
-
-def last_retarget(api, repo, number):
-    """When the PR's base branch last changed, or None if it never did.
+def retargeted(api, repo, number):
+    """Whether the PR's base branch ever changed after it was opened.
 
     A retarget keeps the head SHA, so check runs on the head stay in place, but a
-    pull_request run that started before it tested the head against the old base.
+    pull_request run may have tested the head against an earlier base. Neither a
+    run's creation time nor its head SHA proves which PR and base it tested: the
+    same commit can belong to several PRs. With no evidence that ties an E2E run to
+    this PR and its current base, every retargeted backport is left for a person.
     base_ref_changed is listed by the issue events API, not the timeline API."""
     events = api.items(f"repos/{repo}/issues/{number}/events?per_page=100")
-    return max((timestamp(e["created_at"]) for e in events if e.get("event") in RETARGET_EVENTS),
-               default=None)
+    return any(e.get("event") in RETARGET_EVENTS for e in events)
 
 
 def pull_request_run(api, repo, sha, check, runs_by_id):
@@ -205,7 +202,7 @@ def pull_request_run(api, repo, sha, check, runs_by_id):
     return run if run.get("event") == "pull_request" and run.get("head_sha") == sha else None
 
 
-def passed(api, repo, sha, names, runs, retargeted_at=None):
+def passed(api, repo, sha, names, runs):
     """Caller-named GitHub Actions checks that must have run and passed on the head.
 
     Stricter than a required check: skipped does not count, because a job skipped
@@ -214,11 +211,7 @@ def passed(api, repo, sha, names, runs, retargeted_at=None):
     pull_request workflow run count: a workflow_dispatch of the same workflow on
     the same head (a filtered /test-e2e command run, say) publishes a check with
     the same name, may run a narrower suite, and may pass with failed tests.
-
-    After a retarget (retargeted_at), only pull_request runs created after the base
-    last changed count. Earlier ones tested the old base, and a suite dispatched for
-    the new base (vcluster-pro's e2e-retarget.yaml) is a workflow_dispatch run, so a
-    retargeted PR is left for a person until a pull_request run tests the new base."""
+    A retargeted PR never reaches this check: gate() leaves it for a person."""
     runs_by_id = {}
     for name in sorted(names):
         matching = [c for c in runs if c["name"] == name and c["app"]["id"] == GITHUB_ACTIONS_APP]
@@ -228,13 +221,6 @@ def passed(api, repo, sha, names, runs, retargeted_at=None):
                 if (run := pull_request_run(api, repo, sha, c, runs_by_id)) is not None]
         if not jobs:
             raise Skip(f"extra required check {name!r} has not run from a pull_request workflow on this head")
-        if retargeted_at is not None:
-            # A rerun attempt keeps its run's created_at and event payload, so it
-            # retests the old base and stays excluded too.
-            jobs = [(c, run) for c, run in jobs if timestamp(run["created_at"]) > retargeted_at]
-            if not jobs:
-                raise Skip(f"extra required check {name!r} has no pull_request run since the base branch "
-                           "changed; a person approves a retargeted backport")
         check = max((c for c, _ in jobs), key=rank)
         if check["status"] != "completed" or check["conclusion"] != "success":
             raise Skip(f"extra required check {name!r} is pending or has not passed")
@@ -279,10 +265,12 @@ def gate(api, repo, pr, extra_checks=frozenset()):
     commit_gate(requirements, runs, statuses, extra_checks)
     # Extra checks gate the tested head only: pull_request workflows report there,
     # and the test-merge commit below may carry no run of them at all. They must
-    # also have tested the current base, so a retarget is read first.
+    # also have tested this PR's current base, which no run on a retargeted PR
+    # proves, so any retarget leaves the PR for a person.
     if extra_checks:
-        passed(api, repo, pr["head"]["sha"], extra_checks, runs,
-               last_retarget(api, repo, pr["number"]))
+        if retargeted(api, repo, pr["number"]):
+            raise Skip("the base branch changed after the PR was opened; a person approves a retargeted backport")
+        passed(api, repo, pr["head"]["sha"], extra_checks, runs)
     bot_pass(runs)
     # GitHub prefers test-merge results when they exist. Never fall back to a
     # green head if the current test merge has published non-green checks.
