@@ -351,6 +351,7 @@ def test_slack_note_links_the_comment_and_escapes_user_text():
     note = gate.slack_note(event, "o/r")
     assert note.startswith("*<https://github.com/o/r/pull/1#issuecomment-5|o/r#1: fix &lt;b&gt; &amp; co second line>*\n")
     assert "dev-x asked for a QA engineer" in note
+    assert note.endswith("cc <!subteam^S08QG7K0PV0>")  # the QA group mention, not escaped
     assert note.count("\n") == 1  # the output block ends at the first line that is the delimiter
 
 

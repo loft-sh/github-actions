@@ -837,6 +837,9 @@ def decide_comment(event, override_logins, check_name, test_check="qa-test-run",
             "pr_number": issue.get("number")}
 
 
+QA_SLACK_GROUP = "S08QG7K0PV0"  # Slack user group of the QA team; its mention notifies every member
+
+
 def slack_note(event, repo):
     """The Slack text for a `/qa-review human` request. Title and login are user text:
     escape the three characters Slack reads as markup."""
@@ -847,7 +850,7 @@ def slack_note(event, repo):
     author = esc((comment.get("user") or {}).get("login", "") or "someone")
     return (f"*<{comment.get('html_url', '')}|{repo}#{issue.get('number')}: {title}>*\n"
             f"{author} asked for a QA engineer with `/qa-review human`. "
-            "The `qa-review` check waits for that decision.")
+            f"The `qa-review` check waits for that decision. cc <!subteam^{QA_SLACK_GROUP}>")
 
 
 def parked(path):
