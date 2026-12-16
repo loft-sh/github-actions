@@ -95,6 +95,34 @@ export_resolved_focus() {
   [[ "$output" == *"focus matched no specs"* ]]
 }
 
+# A focus that selected its spec, which then skipped itself in a BeforeAll: the focus
+# was right, so the message must not send anyone to debug it (ENGAI-585).
+write_self_skipped_report() {
+  mkdir -p "$WORK_DIR/test-reports"
+  jq -n '[{PreRunStats: {TotalSpecs: 757, SpecsThatWillRun: 1}, RunTime: 0, SpecReports: [
+    {State: "skipped", LeafNodeType: "It", LeafNodeText: "runs a Deployment", LeafNodeLocation: {FileName: "workload.go", LineNumber: 29},
+     Failure: {Message: "real-nodes leg needs EC2 infra; skipping outside that lane", FailureNodeType: "BeforeAll"}}]}]' \
+    >"$WORK_DIR/test-reports/report.json"
+}
+
+@test "a focus whose selected specs all skipped themselves names the skip, not an empty focus" {
+  write_self_skipped_report
+  cd "$WORK_DIR"
+  REPORT_FILE=test-reports/report.json FOCUS_ACTIVE=true run bash "$SUMMARY"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"::error::The focus selected 1 spec and every one skipped itself at run time: real-nodes leg needs EC2 infra; skipping outside that lane"* ]]
+  [[ "$output" != *"matched no specs"* ]]
+}
+
+@test "a neutral policy allows a focused selection that skipped itself, with the reason" {
+  write_self_skipped_report
+  cd "$WORK_DIR"
+  REPORT_FILE=test-reports/report.json FOCUS_ACTIVE=true \
+    EMPTY_SELECTION_CONCLUSION=neutral run bash "$SUMMARY"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"::warning::The focus selected 1 spec and every one skipped itself at run time: real-nodes leg needs EC2 infra"* ]]
+}
+
 @test "an unfocused run with no specs is left alone" {
   mkdir -p "$WORK_DIR/test-reports"
   echo '[{"PreRunStats":{"TotalSpecs":40,"SpecsThatWillRun":0},"RunTime":0,"SpecReports":[]}]' \

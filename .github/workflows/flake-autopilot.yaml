@@ -67,6 +67,11 @@ on:
         required: false
         default: ""
         type: string
+      rerun-skip-labels:
+        description: "Comma-separated labels of specs only the nightly can run, such as `nodetype:real-nodes`: their groups get no rerun through the e2e workflow, and the report says why"
+        required: false
+        default: ""
+        type: string
       lint:
         description: "Path of the flake lint script in the repository"
         required: false
@@ -160,6 +165,7 @@ env:
   FLAKE_AUTOPILOT_E2E_OPTIONAL_INPUTS: ${{ inputs.e2e-optional-inputs }}
   FLAKE_AUTOPILOT_IGNORED_LABELS: ${{ inputs.ignored-labels }}
   FLAKE_AUTOPILOT_IGNORED_LABEL_PREFIXES: ${{ inputs.ignored-label-prefixes }}
+  FLAKE_AUTOPILOT_RERUN_SKIP_LABELS: ${{ inputs.rerun-skip-labels }}
   FLAKE_AUTOPILOT_LINT: ${{ inputs.lint }}
   FLAKE_AUTOPILOT_TEST_ROOTS: ${{ inputs.test-roots }}
   FLAKE_AUTOPILOT_PATH_MAP: ${{ inputs.path-map }}
