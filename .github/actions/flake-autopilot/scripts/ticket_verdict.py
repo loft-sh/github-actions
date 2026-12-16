@@ -22,7 +22,8 @@ def evidence(reruns, repeat):
     failed = sum(1 for st in states if st in FAIL_STATES)
     passed = sum(1 for st in states if st == "passed")
     return {"head_sha": reruns.get("head_sha", ""), "runs": [{"n": r.get("n"), "id": r.get("id"), "url": r.get("url"), "conclusion": r.get("conclusion"), "specs": r.get("specs", {})} for r in runs],
-            "failed": failed, "passed": passed, "passes_per_run": repeat + 1, "hint": reruns.get("hint", "unavailable"), "note": reruns.get("note", ""), "reason": reruns.get("reason", "")}
+            "failed": failed, "passed": passed, "passes_per_run": repeat + 1, "hint": reruns.get("hint", "unavailable"), "note": reruns.get("note", ""), "reason": reruns.get("reason", ""),
+            "reason_code": reruns.get("reason_code", ""), "lane_exclusions": reruns.get("lane_exclusions") or []}
 
 
 def final_verdict(groups, reruns):
@@ -36,10 +37,10 @@ def final_verdict(groups, reruns):
     elif v["verdict"] == "quiet" and ev:
         sha = ev["head_sha"][:12]
         planned = int((group or {}).get("reruns") or 0) * len((group or {}).get("specs") or [])
-        if ev["failed"] > 0:
+        if ev["failed"] > 0 and not ev["lane_exclusions"]:
             v["verdict"] = "active"
             v["reason"] += f"; failed in {ev['failed']} of {planned} evidence runs at `{sha}`"
-        elif planned and ev["passed"] == planned:
+        elif planned and ev["passed"] == planned and not ev["lane_exclusions"]:
             v["verdict"] = "outdated"
             v["reason"] += f"; all {planned} evidence runs at `{sha}` passed, {ev['passes_per_run']} passes each"
         else:

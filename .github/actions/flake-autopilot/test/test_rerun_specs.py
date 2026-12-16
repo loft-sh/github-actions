@@ -300,6 +300,146 @@ class LaneTest(unittest.TestCase):
         self.assertIn("not rerun", text, "the job summary says why")
 
 
+class LaneReviewAcceptanceTest(unittest.TestCase):
+    LABEL = "nodetype:real-nodes"
+    SUITE = "Example Suite"
+
+    def spec(self, name, labels=(), container_specs=None):
+        return {"full_name": name, "suite": self.SUITE, "labels": list(labels),
+                "container_specs": container_specs or [name]}
+
+    def planned(self, specs, rerun_side_effect=None, runs=2, labels=None):
+        group = {"label": "workload", "filter": "workload", "reruns": runs, "specs": specs}
+        captured = []
+
+        def fake_rerun(repo, ref, dispatched, sha, marker, count, wait, **kwargs):
+            captured.append(dispatched)
+            if rerun_side_effect:
+                raise RuntimeError(rerun_side_effect)
+            states = {s["full_name"]: ["passed"] * count for s in dispatched["specs"]}
+            return {"group": dispatched["label"], "filter": dispatched["filter"], "head_sha": sha,
+                    "runs": [{"n": 1, "id": 123, "url": "https://example.test/123",
+                              "status": "completed", "conclusion": "success",
+                              "specs": {n: "passed" for n in states}, "other_failures": []}],
+                    "summary": states, "hint": "intermittent"}
+
+        with tempfile.TemporaryDirectory() as d:
+            nightly, out = os.path.join(d, "nightly.json"), os.path.join(d, "out.json")
+            with open(nightly, "w") as f:
+                json.dump(NIGHTLY, f)
+            argv = ["rerun_specs", "--group-json", json.dumps(group), "--nightly", nightly, "--out", out]
+            with mock.patch.object(sys, "argv", argv), mock.patch.object(rerun_specs, "rerun", side_effect=fake_rerun), \
+                 mock.patch.dict(os.environ, {"FLAKE_AUTOPILOT_RERUN_SKIP_LABELS": self.LABEL if labels is None else labels}):
+                rerun_specs.main()
+            with open(out) as f:
+                return json.load(f), captured
+
+    def test_eligible_specs_in_a_mixed_group(self):
+        blocked = self.spec("Lane target", [self.LABEL])
+        eligible = self.spec("Other target", container_specs=["Other setup", "Other target"])
+        result, calls = self.planned([blocked, eligible])
+        self.assertEqual(len(calls), 1)
+        focused = focus_regex(calls[0]["specs"])
+        self.assertIsNotNone(re.search(focused, self.SUITE + " Other setup"))
+        self.assertIsNotNone(re.search(focused, self.SUITE + " Other target"))
+        self.assertIsNone(re.search(focused, self.SUITE + " Lane target"))
+        self.assertEqual(result["lane_exclusions"], [{"name": "Lane target", "label": self.LABEL}])
+        self.assertEqual(result["hint"], "unavailable", "partial evidence cannot represent a complete group")
+        self.assertEqual(result["summary"]["Other target"], ["passed", "passed"])
+        self.assertEqual(result["runs"][0]["id"], 123, "partial evidence remains visible")
+
+    def test_partial_evidence_ticket_headline_is_incomplete(self):
+        from ticket_verdict import final_verdict
+        from linear_ticket import answer
+        from test_ticket_verdict import groups
+
+        excluded = self.spec("Lane target", [self.LABEL])
+        eligible = self.spec("Other target")
+        result, _ = self.planned([excluded, eligible])
+        group_data = groups(spec=None, matches=[excluded["full_name"], eligible["full_name"]])
+        group_data["selected"][0]["specs"] = [excluded, eligible]
+        verdict = final_verdict(group_data, result)
+        body, _ = answer(verdict, "", "", "o/r")
+        self.assertIn("**The rerun evidence is incomplete, so I could not tell whether the test still fails.**", body)
+
+    def test_all_specs_require_the_nightly_lane(self):
+        result, calls = self.planned([self.spec("Lane target", [self.LABEL])])
+        self.assertEqual(calls, [])
+        self.assertEqual((result["hint"], result["runs"], result["reason_code"]), ("unavailable", [], "lane_excluded"))
+        self.assertEqual(result["lane_exclusions"], [{"name": "Lane target", "label": self.LABEL}])
+        self.assertIn(self.LABEL, result["reason"])
+
+    def test_mixed_specs_share_an_ordered_container(self):
+        shared = ["Ordered lane target", "Ordered eligible target"]
+        blocked = self.spec(shared[0], [self.LABEL], shared)
+        eligible = self.spec(shared[1], container_specs=shared)
+        result, calls = self.planned([blocked, eligible])
+        self.assertEqual(calls, [], "selecting the eligible target would also select the excluded predecessor")
+        self.assertEqual(result["hint"], "unavailable")
+        self.assertIn("Ordered", json.dumps(result))
+
+    def test_equal_spec_names_in_distinct_named_suites_do_not_overlap(self):
+        excluded = self.spec("Ordered target", [self.LABEL])
+        eligible = self.spec("Ordered target")
+        eligible["suite"] = "Other Suite"
+        result, calls = self.planned([excluded, eligible])
+        self.assertEqual(len(calls), 1)
+        focused = focus_regex(calls[0]["specs"])
+        self.assertIsNotNone(re.search(focused, "Other Suite Ordered target"))
+        self.assertIsNone(re.search(focused, self.SUITE + " Ordered target"))
+        self.assertEqual(result["hint"], "unavailable")
+
+    def test_missing_suite_cannot_prove_shared_names_are_safe(self):
+        for missing in ("excluded", "eligible"):
+            excluded = self.spec("Ordered target", [self.LABEL])
+            eligible = self.spec("Ordered target")
+            eligible["suite"] = "Other Suite"
+            (excluded if missing == "excluded" else eligible).pop("suite")
+            result, calls = self.planned([excluded, eligible])
+            self.assertEqual(calls, [], f"unknown {missing} suite cannot rule out overlap")
+            self.assertEqual(result["hint"], "unavailable")
+
+    def test_a_dispatch_fails(self):
+        result, calls = self.planned([self.spec("Eligible")], rerun_side_effect="dispatch failed")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(result["hint"], "unavailable")
+        self.assertNotEqual(result.get("reason_code"), "lane_excluded")
+        self.assertIn("dispatch failed", result["reason"])
+
+    def test_property_mixed_independent_targets_keep_exclusions_and_eligible_focus(self):
+        for excluded_count in range(1, 4):
+            for eligible_count in range(1, 4):
+                with self.subTest(excluded=excluded_count, eligible=eligible_count):
+                    excluded = [self.spec(f"Lane {i}", [self.LABEL]) for i in range(excluded_count)]
+                    eligible = [self.spec(f"Normal {i}") for i in range(eligible_count)]
+                    result, calls = self.planned(excluded + eligible)
+                    self.assertEqual({s["full_name"] for s in calls[0]["specs"]}, {s["full_name"] for s in eligible})
+                    self.assertEqual({(e["name"], e["label"]) for e in result["lane_exclusions"]},
+                                     {(s["full_name"], self.LABEL) for s in excluded})
+                    self.assertEqual(result["hint"], "unavailable")
+
+    def test_property_excluded_and_overlapping_groups_never_dispatch_unsafe_targets(self):
+        for count in range(1, 4):
+            excluded = [self.spec(f"Lane {i}", [self.LABEL]) for i in range(count)]
+            result, calls = self.planned(excluded)
+            self.assertEqual(calls, [])
+            self.assertEqual(len(result["lane_exclusions"]), count)
+            for i in range(count):
+                names = [f"Lane {i}", f"Dependent {i}"]
+                shared = [self.spec(names[0], [self.LABEL], names), self.spec(names[1], container_specs=names)]
+                result, calls = self.planned(shared)
+                self.assertEqual(calls, [])
+                self.assertEqual(result["hint"], "unavailable")
+
+    def test_no_rerun_and_no_setting_keep_existing_behavior(self):
+        spec = self.spec("Lane target", [self.LABEL])
+        no_plan, calls = self.planned([spec], runs=0)
+        self.assertEqual((no_plan["hint"], calls), ("not-needed", []))
+        normal, calls = self.planned([spec], labels="")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(normal["hint"], "intermittent")
+
+
 class FailureTest(unittest.TestCase):
     def test_a_refused_dispatch_degrades_to_unavailable_and_exits_zero(self):
         group = dict(GROUP, reruns=1, rerun_reason="no evidence yet")

@@ -35,6 +35,43 @@ def lane_label(specs):
     return next((lab for s in specs for lab in sorted(s.get("labels") or []) if lab in wanted), "")
 
 
+def partition_lane_specs(specs, labels):
+    """Return safe targets and exclusions without splitting an ordered container."""
+    excluded = []
+    candidates = []
+    for spec in specs:
+        matched = sorted(set(spec.get("labels") or []) & labels)
+        if matched:
+            excluded.append({"name": spec["full_name"], "label": matched[0]})
+        else:
+            candidates.append(spec)
+    blocked = {(spec.get("suite") or "", spec["full_name"])
+               for spec in specs if set(spec.get("labels") or []) & labels}
+    safe = []
+    for spec in candidates:
+        names = spec.get("container_specs") or [spec["full_name"]]
+        candidate_suite = spec.get("suite") or ""
+        overlap = sorted(name for suite, name in blocked
+                         if (not suite or not candidate_suite or suite == candidate_suite) and name in names)
+        if overlap:
+            excluded.append({"name": spec["full_name"], "label": "",
+                             "blocked_by": overlap})
+        else:
+            safe.append(spec)
+    return safe, excluded
+
+
+def exclusions_reason(excluded):
+    parts = []
+    for item in excluded:
+        if item["label"]:
+            parts.append(f"a spec carries `{item['label']}`: `{item['name']}`, so {e2e_workflow()} would skip it")
+        else:
+            names = ", ".join(f"`{name}`" for name in item["blocked_by"])
+            parts.append(f"`{item['name']}` shares an ordered container with {names}")
+    return "not rerun: " + "; ".join(parts) + "; the rerun workflow cannot host the lane"
+
+
 def optional_inputs():
     """The dispatch inputs the repository's e2e workflow has beyond label, focus, head sha and concurrency key. `run-label`
     names a run in its title, the one way to find it since a dispatch returns no run id: a workflow without it is not dispatched."""
@@ -281,23 +318,28 @@ def main():
         nightly = json.load(f)
     latest = nightly["latest_run"]
     runs = group.get("reruns", args.runs)
-    lane = lane_label(group["specs"]) if runs else ""
+    safe, excluded = partition_lane_specs(group["specs"], lane_labels()) if runs else (group["specs"], [])
     if runs == 0:
         result = {"group": group["label"], "filter": group["filter"], "head_sha": latest["head_sha"],
                   "runs": [], "summary": {}, "hint": "not-needed",
                   "reason": group.get("rerun_reason", "history already decides")}
-    elif lane:
+    elif excluded and not safe:
         result = {"group": group["label"], "filter": group["filter"], "head_sha": latest["head_sha"],
                   "runs": [], "summary": {}, "hint": "unavailable",
-                  "reason": f"not rerun: a spec carries `{lane}`, a lane only the nightly provisions, so {e2e_workflow()} would skip it and run nothing"}
+                  "reason": exclusions_reason(excluded), "reason_code": "lane_excluded", "lane_exclusions": excluded}
     else:
         try:
-            result = rerun(args.repo, args.ref, group, latest["head_sha"], nightly.get("rerun_marker") or latest["run_id"], runs, wait_for(group, args.wait_min), arch=arch_of(latest.get("jobs")), platform_image=latest.get("platform_image") or "")
+            safe_group = {**group, "specs": safe}
+            result = rerun(args.repo, args.ref, safe_group, latest["head_sha"], nightly.get("rerun_marker") or latest["run_id"], runs, wait_for(group, args.wait_min), arch=arch_of(latest.get("jobs")), platform_image=latest.get("platform_image") or "")
             result["reason"] = group.get("rerun_reason", "")
         except Exception as e:  # noqa: BLE001 - a failed rerun must not stop the agent
             print(f"::warning::reruns for {group['label']} failed: {e}", file=sys.stderr)
             result = {"group": group["label"], "filter": group["filter"], "head_sha": latest["head_sha"],
                       "runs": [], "summary": {}, "hint": "unavailable", "reason": f"rerun failed: {str(e)[:300]}"}
+        if excluded:
+            result["lane_exclusions"] = excluded
+            result["reason"] = "; ".join(filter(None, [result["reason"], exclusions_reason(excluded)]))
+            result["hint"] = "unavailable"  # Eligible results cannot decide the whole group.
     with open(args.out, "w") as f:
         json.dump(result, f, indent=2)
     if args.summary:
