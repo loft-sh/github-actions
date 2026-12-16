@@ -183,7 +183,7 @@ Comments on the PR:
   that sha (7 to 40 hex characters) is still the PR head.
 - `/qa-review human` from a repository member requests the QA team and leaves
   `qa-review` as action_required until a person decides. The `slack-details`
-  output then holds a Slack text with the PR link; the reusable workflow posts it when the
+  output then holds a Slack text with the PR link and a mention of the QA Slack group; the reusable workflow posts it when the
   caller passes the `slack-webhook-url` secret.
 
 After the e2e workflow finishes (`workflow_run`, mode `ci`), the action finds the
