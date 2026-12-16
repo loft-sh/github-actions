@@ -24,6 +24,7 @@ class ApiFailure(Exception):
 
 def operation(path, payload):
     for fragment, name in (("/actions/runs/", "read workflow run"),
+                           ("/actions/jobs/", "read workflow job"),
                            ("/rules/branches/", "read branch rules"),
                            ("/branches/", "read branch protection"),
                            ("/check-runs", "read check runs"),
@@ -64,8 +65,13 @@ class GitHub:
         return [item for page in pages for item in (page[key] if key else page)]
 
 
-def required_checks(api, repo, base):
-    """Union classic branch protection with all enforced repository/org rules."""
+def required_checks(api, repo, base, extra_checks=frozenset()):
+    """Union classic branch protection with all enforced repository/org rules.
+
+    Returns None for a branch with no required checks when the caller named extra
+    checks: the gate then needs every check on the head green (all_green) on top of
+    the extra checks, as the pull_request poll did. Without extra checks such a
+    branch is refused, because nothing would gate the approval."""
     branch = quote(base, safe="")
     # Get a branch needs contents: read and exposes classic check app bindings.
     # The Actions token cannot read the same policy through GraphQL.
@@ -84,6 +90,8 @@ def required_checks(api, repo, base):
             checks.update((c["context"], c.get("integration_id"))
                           for c in rule["parameters"]["required_status_checks"])
     if not checks:
+        if extra_checks:
+            return None
         raise Skip("no required checks configured; refusing an empty gate")
     return checks
 
@@ -123,16 +131,54 @@ def green(requirements, runs, statuses):
                 raise Skip(f"required status {name!r} is pending or unsuccessful")
 
 
+def all_green(runs, statuses, extra_checks):
+    """Gate for a base branch with no required checks, used only with extra checks.
+
+    Every check run and commit status on the commit must end green, like the
+    pull_request poll (wait-for-ci.sh) that approved backports on such branches
+    before. Each name and app pair is ranked on its own, so a skipped or cancelled
+    rerun cannot hide a failure and a pending rerun cannot reuse an old success.
+    GitHub Actions runs of the extra checks are left to passed(), which counts only
+    pull_request jobs, so a failed /test-e2e dispatch does not block here."""
+    latest = {}
+    for check in runs:
+        if check["name"] in extra_checks and check["app"]["id"] == GITHUB_ACTIONS_APP:
+            continue
+        key = (check["name"], check["app"]["id"])
+        if key not in latest or rank(check) > rank(latest[key]):
+            latest[key] = check
+    for (name, _), check in sorted(latest.items(), key=lambda item: (item[0][0], item[0][1] or 0)):
+        if (check["status"] != "completed"
+                or check["conclusion"] not in ("success", "neutral", "skipped")):
+            raise Skip(f"check {name!r} is pending or unsuccessful on a branch without required checks")
+    contexts = {}
+    for status in statuses:
+        if status["context"] not in contexts or status["id"] > contexts[status["context"]]["id"]:
+            contexts[status["context"]] = status
+    for context, status in sorted(contexts.items()):
+        if status["state"] != "success":
+            raise Skip(f"status {context!r} is pending or unsuccessful on a branch without required checks")
+
+
 def pull_request_job(api, repo, sha, check, runs_by_id):
     """Whether an Actions check run is a job of a pull_request workflow run on this head.
 
-    The run is read from the job URL GitHub Actions puts in details_url. A check
-    run without that URL, or from another repository, does not count."""
-    match = re.fullmatch(rf"https://github\.com/{re.escape(repo)}/actions/runs/([0-9]+)/job/[0-9]+",
+    The run and job are read from the job URL GitHub Actions puts in details_url.
+    A check run without that URL, or from another repository, does not count.
+    details_url is set by whoever publishes the check, and custom checks posted
+    with GITHUB_TOKEN (the QA review gate's, say) carry the same Actions app id,
+    so the job record must name this check run as its own before its run counts."""
+    match = re.fullmatch(rf"https://github\.com/{re.escape(repo)}/actions/runs/([0-9]+)/job/([0-9]+)",
                          check.get("details_url") or "", re.IGNORECASE)
     if not match:
         return False
-    run_id = match.group(1)
+    run_id, job_id = match.groups()
+    job = api.api(f"repos/{repo}/actions/jobs/{job_id}")
+    own = re.fullmatch(rf"https://api\.github\.com/repos/{re.escape(repo)}/check-runs/([0-9]+)",
+                       job.get("check_run_url") or "", re.IGNORECASE)
+    if (not own or int(own.group(1)) != check["id"]
+            or str(job.get("run_id")) != run_id or job.get("head_sha") != sha):
+        return False
     if run_id not in runs_by_id:
         runs_by_id[run_id] = api.api(f"repos/{repo}/actions/runs/{run_id}")
     run = runs_by_id[run_id]
@@ -185,12 +231,19 @@ def bot_pass(runs):
         raise Skip("the QA review gate did not give this head the bot pass; a person approves it")
 
 
+def commit_gate(requirements, runs, statuses, extra_checks):
+    if requirements is None:
+        all_green(runs, statuses, extra_checks)
+    else:
+        green(requirements, runs, statuses)
+
+
 def gate(api, repo, pr, extra_checks=frozenset()):
     if pr["mergeable"] is not True:
         raise Skip("mergeability is unknown or conflicted; rerun after resolving")
-    requirements = required_checks(api, repo, pr["base"]["ref"])
+    requirements = required_checks(api, repo, pr["base"]["ref"], extra_checks)
     runs, statuses = check_signals(api, repo, pr["head"]["sha"])
-    green(requirements, runs, statuses)
+    commit_gate(requirements, runs, statuses, extra_checks)
     # Extra checks gate the tested head only: pull_request workflows report there,
     # and the test-merge commit below may carry no run of them at all.
     passed(api, repo, pr["head"]["sha"], extra_checks, runs)
@@ -201,7 +254,7 @@ def gate(api, repo, pr, extra_checks=frozenset()):
     if merge_sha and merge_sha != pr["head"]["sha"]:
         runs, statuses = check_signals(api, repo, merge_sha)
         if runs or statuses:
-            green(requirements, runs, statuses)
+            commit_gate(requirements, runs, statuses, extra_checks)
 
 
 def wait_for_mergeability(reader, path, pr, repo, sha, authors, skip_labels):
@@ -298,7 +351,8 @@ def evaluate_candidate(reader, approver, repo, candidate, authors, skip_labels, 
             "commit_id": sha, "event": "APPROVE",
             "body": ("Approved by the shared backport workflow after all required checks passed."
                      if not extra_checks else
-                     "Approved by the shared backport workflow after all required checks and "
+                     "Approved by the shared backport workflow after all required checks "
+                     "(every check when the base branch requires none) and "
                      + ", ".join(sorted(extra_checks)) + " passed."),
         })
         if review["state"] != "APPROVED" or review["commit_id"] != sha:

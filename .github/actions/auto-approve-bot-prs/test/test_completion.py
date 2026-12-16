@@ -51,10 +51,28 @@ class FakeGitHub:
         self.workflow_runs = {"1": {"event": "pull_request", "head_sha": SHA},
                               "2": {"event": "workflow_dispatch", "head_sha": SHA}}
         self.run_reads = []
+        # Job records by id. By default a job is the one each check run's details_url
+        # names, and its record names that check run as its own, as GitHub Actions does.
+        self.jobs = {}
+        self.job_reads = []
+
+    def job(self, job_id):
+        if job_id in self.jobs:
+            return copy.deepcopy(self.jobs[job_id])
+        for c in self.runs:
+            url = c.get("details_url") or ""
+            if url.endswith(f"/job/{job_id}"):
+                return {"id": int(job_id), "run_id": int(url.split("/actions/runs/")[1].split("/")[0]),
+                        "head_sha": SHA, "check_run_url": f"https://api.github.com/repos/{REPO}/check-runs/{c['id']}"}
+        raise AssertionError(f"unexpected job: {job_id}")
 
     def api(self, path, payload=None, paginate=False):
         if self.fail_path and self.fail_path in path:
             raise RuntimeError("API unavailable")
+        if path.startswith(f"repos/{REPO}/actions/jobs/"):
+            job_id = path.rsplit("/", 1)[1]
+            self.job_reads.append(job_id)
+            return self.job(job_id)
         if path.startswith(f"repos/{REPO}/actions/runs/"):
             run_id = path.rsplit("/", 1)[1]
             self.run_reads.append(run_id)
@@ -482,6 +500,113 @@ class CompletionTests(unittest.TestCase):
         self.assertEqual(len(self.api.writes), 1)
         # Gated twice (before and after the approval re-read), one run read each time.
         self.assertEqual(self.api.run_reads, ["1", "1"])
+        self.assertEqual(self.api.job_reads, ["2", "3", "2", "3"])
+
+    def test_extra_check_must_be_the_linked_jobs_own_check_run(self):
+        # details_url is publisher-supplied. A custom check named E2E Tests, posted
+        # with GITHUB_TOKEN (same Actions app id) and linking a real pull_request job,
+        # must not count: the job record names its own check run, and that is not it.
+        forged = {**check(E2E, id=9), "details_url": f"https://github.com/{REPO}/actions/runs/1/job/7"}
+        # The baseline job record names the candidate (check run 9) as its own; each
+        # case breaks one binding.
+        job = {"id": 7, "run_id": 1, "head_sha": SHA,
+               "check_run_url": f"https://api.github.com/repos/{REPO}/check-runs/9"}
+        cases = [("job names this check run", {}, 1),
+                 ("job names another check run",
+                  {"check_run_url": f"https://api.github.com/repos/{REPO}/check-runs/7"}, 0),
+                 ("job in another run than the url", {"run_id": 2}, 0),
+                 ("job on another head", {"head_sha": "c" * 40}, 0),
+                 ("job check run in another repository",
+                  {"check_run_url": "https://api.github.com/repos/fork/example/check-runs/9"}, 0),
+                 ("job without a check run url", {"check_run_url": None}, 0)]
+        for name, change, approvals in cases:
+            with self.subTest(name):
+                self.api = FakeGitHub()
+                self.api.jobs = {"7": {**job, **change}}
+                self.api.runs = [check(), forged]
+                self.evaluate_with_e2e()
+                self.assertEqual(len(self.api.writes), approvals)
+
+    def test_forged_success_cannot_hide_the_jobs_own_failure(self):
+        forged = {**check(E2E, id=9), "details_url": f"https://github.com/{REPO}/actions/runs/1/job/2"}
+        self.api.runs = [check(), check(E2E, "failure", id=2), forged]
+        self.evaluate_with_e2e()
+        self.assertEqual(self.api.writes, [])
+
+    def test_workflow_job_read_failure_blocks_approval(self):
+        self.api.runs.append(check(E2E, id=2))
+        self.api.fail_path = "/actions/jobs/"
+        with self.assertRaises(RuntimeError):
+            self.evaluate_with_e2e()
+        self.assertEqual(self.api.writes, [])
+
+    def unprotected(self):
+        self.api.protection = {"enabled": False}
+
+    def test_branch_without_required_checks_gates_every_check_and_e2e(self):
+        # v0.35 and v0.36 require no status checks. With extra checks named, every
+        # check and status on the head must end green, plus the extra checks.
+        cases = [("all green", [check(), check(E2E, id=2)], [], 1),
+                 ("e2e missing", [check()], [], 0),
+                 ("e2e failed", [check(), check(E2E, "failure", id=2)], [], 0),
+                 ("e2e only from a dispatch", [check(), check(E2E, id=2, run=2)], [], 0),
+                 ("another check failed", [check("lint", "failure"), check(E2E, id=2)], [], 0),
+                 ("another check pending",
+                  [check("lint", status="in_progress", conclusion=None), check(E2E, id=2)], [], 0),
+                 ("another check cancelled", [check("lint", "cancelled"), check(E2E, id=2)], [], 0),
+                 ("another app failed", [check("lint", "failure", app=99), check(E2E, id=2)], [], 0),
+                 ("skipped and neutral checks", [check("lint", "skipped"), check("docs", "neutral", id=3),
+                                                 check(E2E, id=2)], [], 1),
+                 ("skipped rerun hides no failure",
+                  [check("lint", "failure"), check("lint", "skipped", id=3), check(E2E, id=2)], [], 0),
+                 ("successful rerun replaces a failure",
+                  [check("lint", "failure"), check("lint", id=3), check(E2E, id=2)], [], 1),
+                 ("pending rerun after success",
+                  [check("lint"), check("lint", status="queued", conclusion=None, id=3), check(E2E, id=2)], [], 0),
+                 ("failed dispatch of e2e does not block",
+                  [check(), check(E2E, id=2), check(E2E, "failure", id=3, run=2)], [], 1),
+                 ("failed status", [check(), check(E2E, id=2)], [{"context": "ext", "id": 1, "state": "failure"}], 0),
+                 ("pending status", [check(), check(E2E, id=2)], [{"context": "ext", "id": 1, "state": "pending"}], 0),
+                 ("status passed on retry", [check(), check(E2E, id=2)],
+                  [{"context": "ext", "id": 1, "state": "failure"}, {"context": "ext", "id": 2, "state": "success"}], 1)]
+        for name, runs, statuses, approvals in cases:
+            with self.subTest(name):
+                self.api = FakeGitHub()
+                self.unprotected()
+                self.api.runs, self.api.statuses = runs, statuses
+                self.evaluate_with_e2e()
+                self.assertEqual(len(self.api.writes), approvals)
+
+    def test_branch_without_required_checks_is_refused_without_extra_checks(self):
+        self.unprotected()
+        self.api.runs = [check(), check(E2E, id=2)]
+        self.evaluate()
+        self.assertEqual(self.api.writes, [])
+
+    def test_branch_without_required_checks_reconciles_and_gates_the_test_merge(self):
+        self.unprotected()
+        self.api.runs = [check(), check(E2E, id=2)]
+        self.api.pr["merge_commit_sha"] = "d" * 40
+        original = self.api.items
+
+        def items(path, key=None):
+            if "d" * 40 in path and "check-runs" in path:
+                return [check("lint", "failure", id=5)]
+            return original(path, key)
+
+        self.api.items = items
+        completion.reconcile(self.api, self.api, REPO, {"loft-bot"}, set(), E2E_GATE)
+        self.assertEqual(self.api.writes, [])
+        self.api.items = original
+        completion.reconcile(self.api, self.api, REPO, {"loft-bot"}, set(), E2E_GATE)
+        self.assertEqual(len(self.api.writes), 1)
+
+    def test_required_workflow_rule_still_refuses_with_extra_checks(self):
+        self.unprotected()
+        self.api.rules = [{"type": "workflows"}]
+        self.api.runs = [check(), check(E2E, id=2)]
+        self.evaluate_with_e2e()
+        self.assertEqual(self.api.writes, [])
 
 
 class TransportTests(unittest.TestCase):
@@ -550,6 +675,13 @@ class TransportTests(unittest.TestCase):
             with self.assertRaises(completion.ApiFailure) as caught:
                 completion.GitHub("secret").api(f"repos/{REPO}/actions/runs/1")
         self.assertEqual(str(caught.exception), "gh api: read workflow run: HTTP 403")
+
+    def test_workflow_job_error_names_the_operation(self):
+        error = subprocess.CalledProcessError(1, ["gh"], stderr="body (HTTP 403)")
+        with patch.object(completion.subprocess, "run", side_effect=error):
+            with self.assertRaises(completion.ApiFailure) as caught:
+                completion.GitHub("secret").api(f"repos/{REPO}/actions/jobs/1")
+        self.assertEqual(str(caught.exception), "gh api: read workflow job: HTTP 403")
 
     def test_api_error_without_http_reports_exit_code(self):
         error = subprocess.CalledProcessError(4, "gh", stderr="secret")

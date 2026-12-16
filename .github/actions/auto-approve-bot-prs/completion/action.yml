@@ -16,9 +16,11 @@ inputs:
   extra-required-checks:
     description: >-
       Comma-separated GitHub Actions check names that must also have run and
-      succeeded on the head in a pull_request workflow run, on top of the base
-      branch's required checks. Missing, pending, skipped or failed leaves the PR
-      unapproved. Needs a ci-read-token that can read workflow runs.
+      succeeded on the head as the job's own check in a pull_request workflow run,
+      on top of the base branch's required checks, or of every check and status on
+      the head when the base branch requires none. Missing, pending, skipped or
+      failed leaves the PR unapproved. Needs a ci-read-token that can read
+      workflow runs and jobs.
     default: ''
 runs:
   using: composite

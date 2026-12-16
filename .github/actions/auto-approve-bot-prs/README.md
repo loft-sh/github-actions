@@ -63,7 +63,8 @@ of classic branch protection and active repository/organization rulesets. Each
 required context must be present and green from its configured app. Missing,
 pending, failed, cancelled or unreadable requirements skip approval. Optional
 checks do not gate this mode. If the test-merge commit has published checks,
-those must satisfy the gate too.
+those must satisfy the gate too. A base branch with no required checks is
+refused, unless the caller sets `extra-required-checks` (below).
 
 Set `extra-required-checks` when a check that is not required on the base branch
 must still pass before approval, for example a path-filtered E2E job that cannot
@@ -87,13 +88,25 @@ name does not satisfy it. Extra checks gate the head only, not the test-merge
 commit. List the workflow that produces each extra check among the
 `workflow_run` triggers, so its completion wakes the handler.
 
+On a base branch with no required checks (vcluster-pro v0.35 and v0.36), setting
+`extra-required-checks` also switches the gate to every signal on the commit, as
+the `pull_request` poll did: each check run, ranked per name and app, must end
+`success`, `neutral` or `skipped`, and each commit status `success`, on top of
+the extra checks. GitHub Actions runs of the extra checks themselves are left to
+the extra-check rule, so a failed `/test-e2e` dispatch does not block. A check
+that finishes after every listed workflow is picked up by the schedule. Without
+`extra-required-checks`, such a branch is still refused.
+
 Runs from other events do not count, in either direction. A `workflow_dispatch`
 of the same workflow on the same head publishes a check with the same name: in
 vcluster-pro a `/test-e2e` command does that, runs only the filtered suite, and
 its job succeeds even when tests fail, because the command reports through its
 own check. Such a run neither satisfies the gate nor hides a failed
-`pull_request` run. The handler reads each candidate's workflow run from the job
-URL in the check run's `details_url`, so the caller job must also grant
+`pull_request` run. The handler reads each candidate's job and workflow run from
+the job URL in the check run's `details_url`. The publisher sets that URL, and a
+custom check posted with `GITHUB_TOKEN` carries the same Actions app id, so a
+candidate counts only when the job's `check_run_url` names that check run and the
+job belongs to the linked run on the head. The caller job must therefore grant
 `actions: read` when it sets `extra-required-checks`:
 
 ```yaml
