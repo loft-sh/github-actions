@@ -22,6 +22,19 @@ def e2e_workflow():
     return setting("E2E_WORKFLOW", WORKFLOW)
 
 
+def lane_labels():
+    """Labels of specs that only the nightly can host, comma-separated in `FLAKE_AUTOPILOT_RERUN_SKIP_LABELS`: in vcluster-pro
+    `nodetype:real-nodes`, whose BeforeAll skips without the EC2 hosts only the nightly provisions. A rerun of such a
+    spec through the e2e workflow selects it, skips it and runs nothing, so it is not dispatched."""
+    return {s.strip() for s in setting("RERUN_SKIP_LABELS", "").split(",") if s.strip()}
+
+
+def lane_label(specs):
+    """The first lane-only label a spec of the group carries, "" when none does."""
+    wanted = lane_labels()
+    return next((lab for s in specs for lab in sorted(s.get("labels") or []) if lab in wanted), "")
+
+
 def optional_inputs():
     """The dispatch inputs the repository's e2e workflow has beyond label, focus, head sha and concurrency key. `run-label`
     names a run in its title, the one way to find it since a dispatch returns no run id: a workflow without it is not dispatched."""
@@ -157,23 +170,26 @@ def wait_runs(repo, run_ids, since_iso, deadline):
 
 
 def states_for(repo, run, specs):
-    """State of each of the group's specs in that run's report (or `no-report`), and the other specs of
-    their containers that failed: an Ordered predecessor failing skips the target."""
+    """State of each of the group's specs in that run's report (or `no-report`), the other specs of their containers
+    that failed (an Ordered predecessor failing skips the target), and the message of each spec that skipped itself,
+    such as a BeforeAll that finds the run lacks what the spec needs."""
     if run.get("status") != "completed":
-        return {s["full_name"]: "not-run" for s in specs}, []
+        return {s["full_name"]: "not-run" for s in specs}, [], {}
     try:
         report = download_report(repo, run["id"])
     except DOWNLOAD_ERRORS as e:  # this run reads as no-report; the other runs keep their result
         print(f"::warning::report of rerun {run['id']} could not be downloaded: {e}", file=sys.stderr)
         report = None
     if not report:
-        return {s["full_name"]: "no-report" for s in specs}, []
+        return {s["full_name"]: "no-report" for s in specs}, [], {}
     parsed = parse_report(report)["specs"]
     states = {s["full_name"]: parsed.get(s["full_name"], {}).get("state", "absent") for s in specs}
+    skips = {name: parsed[name]["failure_message"].strip() for name, st in states.items()
+             if st == "skipped" and (parsed[name].get("failure_message") or "").strip()}
     containers = {" ".join(s.get("containers") or []) for s in specs} - {""}
     others = sorted(name for name, sp in parsed.items() if sp["state"] in FAIL_STATES and name not in states
                     and any(name.startswith(c + " ") for c in containers))
-    return states, others
+    return states, others, skips
 
 
 def hint(summary):
@@ -214,10 +230,10 @@ def rerun(repo, ref, group, head_sha, marker_id, runs, wait_minutes, now=None, a
             out_runs.append({"n": n, "id": None, "url": "", "status": "not-found", "conclusion": None,
                              "specs": {s["full_name"]: "not-run" for s in group["specs"]}, "other_failures": []})
             continue
-        states, others = states_for(repo, run, group["specs"])
+        states, others, skips = states_for(repo, run, group["specs"])
         out_runs.append({"n": n, "id": run["id"], "url": run.get("html_url", ""),
                          "status": run.get("status"), "conclusion": run.get("conclusion"), "specs": states,
-                         "other_failures": others})
+                         "other_failures": others, **({"skip_reasons": skips} if skips else {})})
         for name, st in states.items():
             summary[name].append(st)
     result = {"group": group["label"], "filter": group["filter"], "head_sha": head_sha, "arch": arch,
@@ -226,6 +242,10 @@ def rerun(repo, ref, group, head_sha, marker_id, runs, wait_minutes, now=None, a
     if skipped_after:
         result["note"] = "the target was skipped after another spec of its container failed: " + ", ".join(skipped_after)
     read = [st for per_spec in summary.values() for st in per_spec if st not in ("not-run", "no-report")]
+    reasons = sorted({m for r in out_runs for m in (r.get("skip_reasons") or {}).values()})
+    if read and all(st == "skipped" for st in read) and reasons and not skipped_after:
+        result["note"] = ("the focus selected the specs and they skipped themselves at run time, so the reruns say nothing "
+                          "about the failure: " + "; ".join(reasons)[:500])
     if read and all(st == "absent" for st in read):
         result["note"] = "the focus matched no spec of the group in the rerun reports; check the focus against the suite text"
     return result
@@ -261,10 +281,15 @@ def main():
         nightly = json.load(f)
     latest = nightly["latest_run"]
     runs = group.get("reruns", args.runs)
+    lane = lane_label(group["specs"]) if runs else ""
     if runs == 0:
         result = {"group": group["label"], "filter": group["filter"], "head_sha": latest["head_sha"],
                   "runs": [], "summary": {}, "hint": "not-needed",
                   "reason": group.get("rerun_reason", "history already decides")}
+    elif lane:
+        result = {"group": group["label"], "filter": group["filter"], "head_sha": latest["head_sha"],
+                  "runs": [], "summary": {}, "hint": "unavailable",
+                  "reason": f"not rerun: a spec carries `{lane}`, a lane only the nightly provisions, so {e2e_workflow()} would skip it and run nothing"}
     else:
         try:
             result = rerun(args.repo, args.ref, group, latest["head_sha"], nightly.get("rerun_marker") or latest["run_id"], runs, wait_for(group, args.wait_min), arch=arch_of(latest.get("jobs")), platform_image=latest.get("platform_image") or "")

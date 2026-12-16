@@ -76,6 +76,14 @@ class HelpersTest(unittest.TestCase):
         spec = spec_for_agent({"full_name": "Suite target", "suite": "vCluster Platform E2E Suite", "container_specs": ["Suite target"]})
         self.assertTrue(focus_regex([spec]).startswith(r"^vCluster\ Platform\ E2E\ Suite\ (?:"), focus_regex([spec]))
 
+    def test_the_focus_of_a_beforeall_failure_matches_its_spec(self):
+        import re
+        # Nightly 49426962882: the BeforeAll of the container failed, and Ginkgo reports it on the container's first It.
+        # Rerun 49442925576 printed "Will run 1 of 757 specs" with this focus: the focus was right, the spec skipped itself.
+        name = "private-nodes-real-nodes-workload-vcluster workload readiness runs a Deployment and exposes it via a Service"
+        pattern = re.compile(focus_regex([{"full_name": name, "suite": "vCluster Pro E2E Suite", "container_specs": [name]}]))
+        self.assertTrue(pattern.search("vCluster Pro E2E Suite " + name))
+
     def test_a_text_with_a_trailing_space_is_focused_as_ginkgo_sees_it(self):
         import re
         spec = {"full_name": "Deletion Prevention allows deletion ", "suite": "vCluster Platform E2E Suite"}
@@ -257,6 +265,41 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(result["hint"], "not-needed")
 
 
+class LaneTest(unittest.TestCase):
+    REAL_NODES = dict(GROUP, label="workload", filter="workload", reruns=2, rerun_reason="history shows it failing in a row",
+                      specs=[dict(GROUP["specs"][0], labels=["Serial", "clustertype:private-nodes", "nodetype:real-nodes", "workload"])])
+
+    def test_the_lane_label_is_read_from_the_setting(self):
+        specs = self.REAL_NODES["specs"]
+        self.assertEqual(rerun_specs.lane_label(specs), "", "without the setting every group reruns, as before")
+        with mock.patch.dict(os.environ, {"FLAKE_AUTOPILOT_RERUN_SKIP_LABELS": " nodetype:real-nodes , other "}, clear=False):
+            self.assertEqual(rerun_specs.lane_label(specs), "nodetype:real-nodes")
+            self.assertEqual(rerun_specs.lane_label(GROUP["specs"]), "", "a spec without the label still reruns")
+
+    def test_a_spec_only_the_nightly_can_host_is_not_dispatched_and_says_why(self):
+        with tempfile.TemporaryDirectory() as d:
+            n, out, summary, stub = (os.path.join(d, name) for name in ("n.json", "r.json", "s.md", "gh"))
+            with open(n, "w") as f:
+                json.dump(NIGHTLY, f)
+            with open(stub, "w") as f:
+                f.write('#!/bin/sh\necho "$@" >> "$0.log"\nexit 0\n')
+            os.chmod(stub, 0o755)
+            proc = subprocess.run([sys.executable, SCRIPT, "--group-json", json.dumps(self.REAL_NODES), "--nightly", n, "--out", out, "--summary", summary],
+                                  capture_output=True, text=True,
+                                  env={**os.environ, "PATH": d + os.pathsep + os.environ["PATH"], "FLAKE_AUTOPILOT_E2E_WORKFLOW": "e2e.yaml",
+                                       "FLAKE_AUTOPILOT_RERUN_SKIP_LABELS": "nodetype:real-nodes"})
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertFalse(os.path.exists(stub + ".log"), "no dispatch: the e2e workflow would select the spec, skip it and fail on an empty run")
+            with open(out) as f:
+                result = json.load(f)
+            with open(summary) as f:
+                text = f.read()
+        self.assertEqual((result["hint"], result["runs"]), ("unavailable", []))
+        self.assertIn("not rerun: a spec carries `nodetype:real-nodes`", result["reason"])
+        self.assertIn("e2e.yaml would skip it", result["reason"])
+        self.assertIn("not rerun", text, "the job summary says why")
+
+
 class FailureTest(unittest.TestCase):
     def test_a_refused_dispatch_degrades_to_unavailable_and_exits_zero(self):
         group = dict(GROUP, reruns=1, rerun_reason="no evidence yet")
@@ -381,6 +424,30 @@ class RerunFlowTest(unittest.TestCase):
                 text = f.read()
         self.assertIn("- Note: the target was skipped", text)
         self.assertIn("other failures in the container: 1", text)
+
+    def test_a_spec_that_skips_itself_at_run_time_is_noted_with_its_reason(self):
+        message = "real-nodes leg needs EC2 infra (EC2_* env from a cloud lane); skipping outside that lane"
+
+        def report(repo, run_id):
+            return [{"SuiteSucceeded": True, "SpecialSuiteFailureReasons": [], "SpecReports": [
+                {"LeafNodeType": "It", "ContainerHierarchyTexts": ["Deletion", "Prevention"],
+                 "LeafNodeText": "allows deletion after removing prevention", "State": "skipped", "LeafNodeLocation": {},
+                 "Failure": {"Message": message, "FailureNodeType": "BeforeAll"}}]}]
+
+        two = {"workflow_runs": [listed(11, "flake-autopilot-99-feature-deletion-r1", conclusion="failure"),
+                                 listed(12, "flake-autopilot-99-feature-deletion-r2", conclusion="failure")]}
+        with mock.patch.object(rerun_specs, "gh", lambda *a: ""), \
+             mock.patch.object(rerun_specs, "gh_api", lambda p: two), \
+             mock.patch.object(rerun_specs, "download_report", report), \
+             mock.patch.object(rerun_specs.time, "sleep", lambda s: None):
+            result = rerun("loft-sh/loft-enterprise", "main", GROUP, "abc123", 99, runs=2, wait_minutes=1)
+        name = GROUP["specs"][0]["full_name"]
+        self.assertEqual(result["summary"][name], ["skipped", "skipped"])
+        self.assertEqual(result["hint"], "unavailable", "a skipped spec is no evidence either way")
+        self.assertEqual(result["runs"][0]["skip_reasons"], {name: message})
+        self.assertIn("skipped themselves at run time", result["note"])
+        self.assertTrue(result["note"].endswith(message), "the reason is named once, not per run")
+        self.assertNotIn("matched no spec", result["note"], "the focus did match: Ginkgo selected the spec")
 
     def test_a_lost_report_download_is_no_report_for_that_run_only(self):
         def download(repo, run_id):
