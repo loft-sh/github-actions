@@ -301,7 +301,9 @@ def last_asked(token, ticket_id):
 
 def ran_all(v, spec):
     """True when the run checked all the tests a ticket fits, not one."""
-    return not spec.get("full_name") and len(v.get("matches") or []) > 1 and v["verdict"] in ("outdated", "active", "quiet")
+    return (not spec.get("full_name") and len(v.get("matches") or []) > 1
+            and v["verdict"] in ("outdated", "active", "quiet")
+            and not (v.get("evidence") or {}).get("lane_exclusions"))
 
 
 def red_runs(ev):
@@ -340,8 +342,14 @@ def outcome(v, spec, tag, unread=False, again=""):
         if ran_all(v, spec):
             failed = sorted({name for r in ev.get("runs") or [] for name, st in (r.get("specs") or {}).items() if st in FAIL_STATES})
             facts += [fact("Failed", ", ".join(f"`{name}`" for name in failed))] if failed else []
+        if ev.get("lane_exclusions"):
+            facts.append(fact("Not rerun", ev.get("reason", "")))
         return "The test still fails. Needs a person, see the run.", facts + ([fact("Earlier fix", f"{earlier}, did not hold")] if fix else []), [], ""
     if verdict == "quiet":
+        if ev.get("reason_code") == "lane_excluded" and not ev.get("runs"):
+            return "Not rerun: the rerun workflow cannot host this lane.", [fact("Why", ev.get("reason", ""))], [], ""
+        if ev.get("lane_exclusions"):
+            return "The rerun evidence is incomplete, so I could not tell whether the test still fails.", [fact("Not rerun", ev.get("reason", ""))], [], ""
         return "The reruns did not finish, so I could not tell whether the test still fails. See the run.", [], [], ""
     if verdict == "not-running":
         newest = next((s for s in spec.get("history") or [] if s not in RAN), "")

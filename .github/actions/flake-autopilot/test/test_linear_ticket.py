@@ -45,6 +45,26 @@ NEXT = "\n\n**Next step**\n"
 
 
 class AnswerTest(unittest.TestCase):
+    def test_lane_exclusion_headline_distinguishes_unstarted_reruns(self):
+        evidence = {"head_sha": "abc", "runs": [], "failed": 0, "passed": 0, "hint": "unavailable",
+                    "reason_code": "lane_excluded", "reason": "not rerun: nightly-only lane nodetype:real-nodes",
+                    "lane_exclusions": [{"name": NAME, "label": "nodetype:real-nodes"}]}
+        body, state = answer(verdict("quiet", evidence=evidence), WHO, RUN, "o/r")
+        headline = body.split("\n\n")[1].lower()
+        self.assertIn("not rerun", headline)
+        self.assertTrue("nightly" in headline or "lane" in headline, headline)
+        self.assertNotIn("did not finish", headline)
+        self.assertIsNone(state)
+
+    def test_property_dispatch_failures_and_timeouts_are_not_lane_skips(self):
+        for reason in ("rerun failed: HTTP 422", "timed out", "run not found"):
+            evidence = {"head_sha": "abc", "runs": [], "failed": 0, "passed": 0,
+                        "hint": "unavailable", "reason": reason}
+            body, _ = answer(verdict("quiet", evidence=evidence), WHO, RUN, "o/r")
+            headline = body.split("\n\n")[1].lower()
+            self.assertNotIn("not rerun", headline, reason)
+            self.assertIn("did not finish", headline, reason)
+
     def test_outdated_is_a_headline_labeled_lines_and_a_next_step_and_closes_the_ticket(self):
         body, state = answer(verdict("outdated", evidence=GREEN), WHO, RUN, "o/r")
         self.assertEqual(state, "Canceled")

@@ -26,6 +26,30 @@ def reruns(states, hint, head_sha="abcdef1234567890"):
 
 
 class FinalVerdictTest(unittest.TestCase):
+    def test_lane_exclusion_is_carried_to_ticket_evidence(self):
+        excluded = {"name": NAME, "label": "nodetype:real-nodes"}
+        data = {"head_sha": "abcdef1234567890", "runs": [], "summary": {}, "hint": "unavailable",
+                "reason_code": "lane_excluded", "lane_exclusions": [excluded],
+                "reason": "not rerun: nightly-only lane nodetype:real-nodes"}
+        v = final_verdict(groups(), data)
+        self.assertEqual(v["verdict"], "quiet")
+        self.assertEqual(v["evidence"]["reason_code"], "lane_excluded")
+        self.assertEqual(v["evidence"]["lane_exclusions"], [excluded])
+        self.assertIn("nodetype:real-nodes", v["reason"])
+
+    def test_partial_evidence_does_not_close_a_ticket_for_a_skipped_target(self):
+        for count in range(1, 4):
+            eligible = "Alpha eligible"
+            data = {"head_sha": "abcdef1234567890", "hint": "unavailable",
+                    "reason": "not rerun: lane only", "lane_exclusions": [{"name": NAME, "label": "lane"}],
+                    "summary": {eligible: ["passed"] * count},
+                    "runs": [{"n": i + 1, "specs": {eligible: "passed"}} for i in range(count)]}
+            g = groups(matches=[NAME, eligible], spec=None)
+            g["selected"][0].update(specs=[{"full_name": NAME}, {"full_name": eligible}], reruns=count)
+            v = final_verdict(g, data)
+            self.assertNotEqual(v["verdict"], "outdated")
+            self.assertEqual(v["evidence"]["passed"], count)
+
     def test_quiet_with_green_evidence_is_outdated(self):
         v = final_verdict(groups(), reruns(["passed", "passed"], "intermittent"))
         self.assertEqual((v["verdict"], v["meaning"]), ("outdated", "the ticket can close"))
