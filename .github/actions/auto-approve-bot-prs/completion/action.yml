@@ -5,7 +5,7 @@ inputs:
     description: Existing approval credential, with an identity distinct from the PR author.
     required: true
   ci-read-token:
-    description: Read token for PR metadata, branch rules, checks and statuses.
+    description: Read token for PR metadata, branch rules, checks and statuses, and workflow runs when extra-required-checks is set.
     required: true
   trusted-authors:
     description: Comma-separated trusted bot logins; only backport branches qualify.
@@ -16,8 +16,9 @@ inputs:
   extra-required-checks:
     description: >-
       Comma-separated GitHub Actions check names that must also have run and
-      succeeded on the head, on top of the base branch's required checks.
-      Missing, pending, skipped or failed leaves the PR unapproved.
+      succeeded on the head in a pull_request workflow run, on top of the base
+      branch's required checks. Missing, pending, skipped or failed leaves the PR
+      unapproved. Needs a ci-read-token that can read workflow runs.
     default: ''
 runs:
   using: composite

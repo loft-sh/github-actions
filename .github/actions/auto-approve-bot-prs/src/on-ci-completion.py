@@ -23,7 +23,8 @@ class ApiFailure(Exception):
 
 
 def operation(path, payload):
-    for fragment, name in (("/rules/branches/", "read branch rules"),
+    for fragment, name in (("/actions/runs/", "read workflow run"),
+                           ("/rules/branches/", "read branch rules"),
                            ("/branches/", "read branch protection"),
                            ("/check-runs", "read check runs"),
                            ("/statuses", "read commit statuses"),
@@ -122,16 +123,39 @@ def green(requirements, runs, statuses):
                 raise Skip(f"required status {name!r} is pending or unsuccessful")
 
 
-def passed(names, runs):
+def pull_request_job(api, repo, sha, check, runs_by_id):
+    """Whether an Actions check run is a job of a pull_request workflow run on this head.
+
+    The run is read from the job URL GitHub Actions puts in details_url. A check
+    run without that URL, or from another repository, does not count."""
+    match = re.fullmatch(rf"https://github\.com/{re.escape(repo)}/actions/runs/([0-9]+)/job/[0-9]+",
+                         check.get("details_url") or "", re.IGNORECASE)
+    if not match:
+        return False
+    run_id = match.group(1)
+    if run_id not in runs_by_id:
+        runs_by_id[run_id] = api.api(f"repos/{repo}/actions/runs/{run_id}")
+    run = runs_by_id[run_id]
+    return run.get("event") == "pull_request" and run.get("head_sha") == sha
+
+
+def passed(api, repo, sha, names, runs):
     """Caller-named GitHub Actions checks that must have run and passed on the head.
 
     Stricter than a required check: skipped does not count, because a job skipped
     after a failed dependency never ran its tests. A commit status or another
-    app's check run with the same name cannot satisfy it."""
+    app's check run with the same name cannot satisfy it. Only jobs of a
+    pull_request workflow run count: a workflow_dispatch of the same workflow on
+    the same head (a filtered /test-e2e command run, say) publishes a check with
+    the same name, may run a narrower suite, and may pass with failed tests."""
+    runs_by_id = {}
     for name in sorted(names):
         matching = [c for c in runs if c["name"] == name and c["app"]["id"] == GITHUB_ACTIONS_APP]
         if not matching:
             raise Skip(f"extra required check {name!r} has not run on this head")
+        matching = [c for c in matching if pull_request_job(api, repo, sha, c, runs_by_id)]
+        if not matching:
+            raise Skip(f"extra required check {name!r} has not run from a pull_request workflow on this head")
         check = max(matching, key=rank)
         if check["status"] != "completed" or check["conclusion"] != "success":
             raise Skip(f"extra required check {name!r} is pending or has not passed")
@@ -169,7 +193,7 @@ def gate(api, repo, pr, extra_checks=frozenset()):
     green(requirements, runs, statuses)
     # Extra checks gate the tested head only: pull_request workflows report there,
     # and the test-merge commit below may carry no run of them at all.
-    passed(extra_checks, runs)
+    passed(api, repo, pr["head"]["sha"], extra_checks, runs)
     bot_pass(runs)
     # GitHub prefers test-merge results when they exist. Never fall back to a
     # green head if the current test merge has published non-green checks.

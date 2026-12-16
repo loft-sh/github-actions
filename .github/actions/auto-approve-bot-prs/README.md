@@ -76,16 +76,37 @@ be a required check (vcluster-pro, DEVOPS-2286):
       extra-required-checks: 'E2E Tests'
 ```
 
-Each named check must be a GitHub Actions check run on the PR head whose most
-informative attempt concluded `success`. A missing, pending, skipped, cancelled
-or failed run leaves the PR unapproved, so a head the check never ran on (a
-path-filtered workflow that did not trigger, or a release line whose job has
-another name) is left for a person. `skipped` does not count here, unlike for
-required checks, because a job skipped after a failed dependency never ran its
-tests. A commit status or another app's check run with the same name does not
-satisfy it. Extra checks gate the head only, not the test-merge commit. List the
-workflow that produces each extra check among the `workflow_run` triggers, so its
-completion wakes the handler.
+Each named check must be a GitHub Actions job of a `pull_request` workflow run
+on the PR head whose most informative attempt concluded `success`. A missing,
+pending, skipped, cancelled or failed run leaves the PR unapproved, so a head the
+check never ran on (a path-filtered workflow that did not trigger, or a release
+line whose job has another name) is left for a person. `skipped` does not count
+here, unlike for required checks, because a job skipped after a failed dependency
+never ran its tests. A commit status or another app's check run with the same
+name does not satisfy it. Extra checks gate the head only, not the test-merge
+commit. List the workflow that produces each extra check among the
+`workflow_run` triggers, so its completion wakes the handler.
+
+Runs from other events do not count, in either direction. A `workflow_dispatch`
+of the same workflow on the same head publishes a check with the same name: in
+vcluster-pro a `/test-e2e` command does that, runs only the filtered suite, and
+its job succeeds even when tests fail, because the command reports through its
+own check. Such a run neither satisfies the gate nor hides a failed
+`pull_request` run. The handler reads each candidate's workflow run from the job
+URL in the check run's `details_url`, so the caller job must also grant
+`actions: read` when it sets `extra-required-checks`:
+
+```yaml
+    permissions:
+      actions: read     # extra-required-checks: tell pull_request runs apart
+      contents: read
+      pull-requests: write
+      checks: read
+      statuses: read
+```
+
+The completion job declares no permissions of its own and runs with the caller
+job's grant. Callers that do not set `extra-required-checks` need no change.
 
 Only open, ready, same-repository PRs from the trusted authors with a `backport/`
 branch qualify. Skip labels still leave the PR for a person. The head, base,

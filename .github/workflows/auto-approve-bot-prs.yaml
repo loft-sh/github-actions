@@ -36,7 +36,7 @@ on:
         type: string
         default: ''
       extra-required-checks:
-        description: 'Completion mode only. Comma-separated GitHub Actions check names, e.g. E2E Tests, that must also pass on the backport head; missing, pending, skipped or failed blocks approval.'
+        description: 'Completion mode only. Comma-separated GitHub Actions check names, e.g. E2E Tests, that must also pass on the backport head in a pull_request workflow run; missing, pending, skipped or failed blocks approval. The caller job must grant actions: read.'
         type: string
         default: ''
     secrets:
@@ -101,11 +101,13 @@ jobs:
       github.event.workflow_run.head_repository.full_name == github.repository &&
       startsWith(github.event.workflow_run.head_branch, 'backport/'))
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: write
-      checks: read
-      statuses: read
+    # No permissions block: this job takes exactly what the caller job grants.
+    # Callers grant contents: read, pull-requests: write, checks: read and
+    # statuses: read, plus actions: read when they set extra-required-checks, so
+    # the handler can tell a pull_request run from a workflow_dispatch of the same
+    # workflow. Declaring actions: read here would be validated against every
+    # caller of this file, including pull_request callers that never reach this
+    # job and do not grant it, and GitHub would refuse to start those runs.
     steps:
       # Always trusted shared code, never code or artifacts from the completed PR.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

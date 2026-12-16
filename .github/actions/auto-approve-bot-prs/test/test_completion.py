@@ -20,9 +20,10 @@ E2E = "E2E Tests"
 E2E_GATE = frozenset({E2E})
 
 
-def check(name="build", conclusion="success", app=15368, id=1, status="completed"):
+def check(name="build", conclusion="success", app=15368, id=1, status="completed", run=1):
     return {"name": name, "conclusion": conclusion, "app": {"id": app},
-            "id": id, "status": status, "started_at": "2026-11-17T10:00:00Z"}
+            "id": id, "status": status, "started_at": "2026-11-17T10:00:00Z",
+            "details_url": f"https://github.com/{REPO}/actions/runs/{run}/job/{id}"}
 
 
 class FakeGitHub:
@@ -45,10 +46,19 @@ class FakeGitHub:
         self.mutate = lambda pr: None
         self.fail_path = None
         self.login = "approver"
+        # Workflow runs by id. Run 1 is the pull_request suite on the head; run 2 a
+        # workflow_dispatch of the same workflow, such as a filtered /test-e2e run.
+        self.workflow_runs = {"1": {"event": "pull_request", "head_sha": SHA},
+                              "2": {"event": "workflow_dispatch", "head_sha": SHA}}
+        self.run_reads = []
 
     def api(self, path, payload=None, paginate=False):
         if self.fail_path and self.fail_path in path:
             raise RuntimeError("API unavailable")
+        if path.startswith(f"repos/{REPO}/actions/runs/"):
+            run_id = path.rsplit("/", 1)[1]
+            self.run_reads.append(run_id)
+            return copy.deepcopy(self.workflow_runs[run_id])
         if path == f"repos/{REPO}/branches/release-5.0":
             return {"protection": self.protection}
         if path.endswith("/reviews") and payload:
@@ -419,6 +429,60 @@ class CompletionTests(unittest.TestCase):
         self.evaluate_with_e2e()
         self.assertIn(E2E, self.api.writes[0]["body"])
 
+    def test_extra_check_counts_only_the_pull_request_suite(self):
+        # A /test-e2e command dispatches the same workflow on the head. Its job has
+        # the same name, runs a filtered suite and can succeed with failed tests, so
+        # it must neither satisfy the gate nor outrank the pull_request run.
+        cases = [("dispatch success, no pull_request run", [check(E2E, id=2, run=2)], 0),
+                 ("later dispatch success hides pull_request failure",
+                  [check(E2E, "failure", id=2), check(E2E, id=3, run=2)], 0),
+                 ("pending dispatch does not hold a passed pull_request run",
+                  [check(E2E, id=2), check(E2E, status="queued", conclusion=None, id=3, run=2)], 1),
+                 ("pull_request success", [check(E2E, id=2), check(E2E, "failure", id=3, run=2)], 1)]
+        for name, e2e_runs, approvals in cases:
+            with self.subTest(name):
+                self.api = FakeGitHub()
+                self.api.runs = [check()] + e2e_runs
+                self.evaluate_with_e2e()
+                self.assertEqual(len(self.api.writes), approvals)
+
+    def test_extra_check_needs_an_actions_job_url_in_this_repo_for_this_head(self):
+        def detached(url):
+            return {**check(E2E, id=2), "details_url": url}
+        cases = [("no job url", detached(None)),
+                 ("another repository", detached("https://github.com/fork/example/actions/runs/1/job/2")),
+                 ("not an actions job", detached("https://ci.example.com/runs/1/job/2")),
+                 ("url with a suffix", detached(f"https://github.com/{REPO}/actions/runs/1/job/2/x"))]
+        for name, e2e in cases:
+            with self.subTest(name):
+                self.api = FakeGitHub()
+                self.api.runs = [check(), e2e]
+                self.evaluate_with_e2e()
+                self.assertEqual(self.api.writes, [])
+        self.api = FakeGitHub()
+        self.api.workflow_runs["1"]["head_sha"] = "c" * 40
+        self.api.runs = [check(), check(E2E, id=2)]
+        self.evaluate_with_e2e()
+        self.assertEqual(self.api.writes, [])
+
+    def test_workflow_run_read_failure_blocks_approval(self):
+        self.api.runs.append(check(E2E, id=2))
+        self.api.fail_path = "/actions/runs/"
+        with self.assertRaises(RuntimeError):
+            self.evaluate_with_e2e()
+        self.assertEqual(self.api.writes, [])
+
+    def test_runs_are_read_only_when_extra_checks_are_set_and_once_per_gate(self):
+        self.api.runs += [check(E2E, "failure", id=2), check(E2E, id=3)]
+        self.evaluate()
+        self.assertEqual(self.api.run_reads, [])
+        self.api = FakeGitHub()
+        self.api.runs += [check(E2E, "failure", id=2), check(E2E, id=3)]
+        self.evaluate_with_e2e()
+        self.assertEqual(len(self.api.writes), 1)
+        # Gated twice (before and after the approval re-read), one run read each time.
+        self.assertEqual(self.api.run_reads, ["1", "1"])
+
 
 class TransportTests(unittest.TestCase):
     @patch.object(completion.subprocess, "run")
@@ -479,6 +543,13 @@ class TransportTests(unittest.TestCase):
             with self.assertRaises(completion.ApiFailure) as caught:
                 completion.GitHub("secret").api("repos/o/r/pulls/123/reviews", {})
         self.assertEqual(str(caught.exception), "gh api: submit review: HTTP 403")
+
+    def test_workflow_run_error_names_the_operation(self):
+        error = subprocess.CalledProcessError(1, ["gh"], stderr="body (HTTP 403)")
+        with patch.object(completion.subprocess, "run", side_effect=error):
+            with self.assertRaises(completion.ApiFailure) as caught:
+                completion.GitHub("secret").api(f"repos/{REPO}/actions/runs/1")
+        self.assertEqual(str(caught.exception), "gh api: read workflow run: HTTP 403")
 
     def test_api_error_without_http_reports_exit_code(self):
         error = subprocess.CalledProcessError(4, "gh", stderr="secret")
