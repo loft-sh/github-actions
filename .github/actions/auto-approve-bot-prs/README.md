@@ -65,6 +65,28 @@ pending, failed, cancelled or unreadable requirements skip approval. Optional
 checks do not gate this mode. If the test-merge commit has published checks,
 those must satisfy the gate too.
 
+Set `extra-required-checks` when a check that is not required on the base branch
+must still pass before approval, for example a path-filtered E2E job that cannot
+be a required check (vcluster-pro, DEVOPS-2286):
+
+```yaml
+    with:
+      trusted-authors: loft-bot
+      auto-merge: false
+      extra-required-checks: 'E2E Tests'
+```
+
+Each named check must be a GitHub Actions check run on the PR head whose most
+informative attempt concluded `success`. A missing, pending, skipped, cancelled
+or failed run leaves the PR unapproved, so a head the check never ran on (a
+path-filtered workflow that did not trigger, or a release line whose job has
+another name) is left for a person. `skipped` does not count here, unlike for
+required checks, because a job skipped after a failed dependency never ran its
+tests. A commit status or another app's check run with the same name does not
+satisfy it. Extra checks gate the head only, not the test-merge commit. List the
+workflow that produces each extra check among the `workflow_run` triggers, so its
+completion wakes the handler.
+
 Only open, ready, same-repository PRs from the trusted authors with a `backport/`
 branch qualify. Skip labels still leave the PR for a person. The head, base,
 eligibility and checks are read again before posting a review tied to the tested

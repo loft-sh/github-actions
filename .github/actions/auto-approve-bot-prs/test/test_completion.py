@@ -16,6 +16,8 @@ spec.loader.exec_module(completion)
 
 REPO = "loft-sh/example"
 SHA = "a" * 40
+E2E = "E2E Tests"
+E2E_GATE = frozenset({E2E})
 
 
 def check(name="build", conclusion="success", app=15368, id=1, status="completed"):
@@ -349,6 +351,74 @@ class CompletionTests(unittest.TestCase):
         self.evaluate()
         self.assertEqual(self.api.writes, [])
 
+    def evaluate_with_e2e(self):
+        completion.evaluate(self.api, self.api, REPO, self.event, {"loft-bot"}, set(), E2E_GATE)
+
+    def test_extra_check_must_run_and_pass_on_the_head(self):
+        cases = [("missing", [], 0),
+                 ("pending", [check(E2E, status="in_progress", conclusion=None, id=2)], 0),
+                 ("failed", [check(E2E, "failure", id=2)], 0),
+                 ("skipped after a failed dependency", [check(E2E, "skipped", id=2)], 0),
+                 ("cancelled", [check(E2E, "cancelled", id=2)], 0),
+                 ("neutral", [check(E2E, "neutral", id=2)], 0),
+                 ("another app", [check(E2E, app=99, id=2)], 0),
+                 ("passed", [check(E2E, id=2)], 1)]
+        for name, e2e_runs, approvals in cases:
+            with self.subTest(name):
+                self.api = FakeGitHub()
+                self.api.runs = [check()] + e2e_runs
+                self.evaluate_with_e2e()
+                self.assertEqual(len(self.api.writes), approvals)
+
+    def test_commit_status_cannot_stand_in_for_extra_check(self):
+        self.api.statuses = [{"context": E2E, "id": 1, "state": "success"}]
+        self.evaluate_with_e2e()
+        self.assertEqual(self.api.writes, [])
+
+    def test_extra_check_skip_cannot_hide_failure_but_successful_rerun_can(self):
+        self.api.runs += [check(E2E, "failure", id=2), check(E2E, "skipped", id=3)]
+        self.evaluate_with_e2e()
+        self.assertEqual(self.api.writes, [])
+        self.api.runs.append(check(E2E, id=4))
+        self.evaluate_with_e2e()
+        self.assertEqual(len(self.api.writes), 1)
+
+    def test_extra_check_pending_rerun_cannot_reuse_previous_success(self):
+        self.api.runs += [check(E2E, id=2), check(E2E, status="queued", conclusion=None, id=3)]
+        self.evaluate_with_e2e()
+        self.assertEqual(self.api.writes, [])
+
+    def test_required_checks_still_gate_alongside_extra_checks(self):
+        self.api.runs = [check(conclusion="failure"), check(E2E, id=2)]
+        self.evaluate_with_e2e()
+        self.assertEqual(self.api.writes, [])
+
+    def test_reconcile_applies_extra_checks(self):
+        completion.reconcile(self.api, self.api, REPO, {"loft-bot"}, set(), E2E_GATE)
+        self.assertEqual(self.api.writes, [])
+        self.api.runs.append(check(E2E, id=2))
+        completion.reconcile(self.api, self.api, REPO, {"loft-bot"}, set(), E2E_GATE)
+        self.assertEqual(len(self.api.writes), 1)
+
+    def test_extra_check_gates_the_head_not_the_test_merge(self):
+        self.api.pr["merge_commit_sha"] = "d" * 40
+        self.api.runs.append(check(E2E, id=2))
+        original = self.api.items
+
+        def items(path, key=None):
+            if "d" * 40 in path and "check-runs" in path:
+                return [check()]
+            return original(path, key)
+
+        self.api.items = items
+        self.evaluate_with_e2e()
+        self.assertEqual(len(self.api.writes), 1)
+
+    def test_approval_names_the_extra_checks(self):
+        self.api.runs.append(check(E2E, id=2))
+        self.evaluate_with_e2e()
+        self.assertIn(E2E, self.api.writes[0]["body"])
+
 
 class TransportTests(unittest.TestCase):
     @patch.object(completion.subprocess, "run")
@@ -378,6 +448,21 @@ class TransportTests(unittest.TestCase):
         for call in run.call_args_list:
             self.assertEqual(call.kwargs["env"]["GH_TOKEN"], "read-token")
             self.assertIsNone(call.kwargs["input"])
+
+    def test_extra_required_checks_parse_comma_separated_names(self):
+        self.assertEqual(completion.extra_required_checks(" E2E Tests, ,Lint ,"),
+                         frozenset({"E2E Tests", "Lint"}))
+        self.assertEqual(completion.extra_required_checks(""), frozenset())
+
+    def test_main_passes_extra_required_checks(self):
+        base = {"GITHUB_EVENT_NAME": "schedule", "GITHUB_REPOSITORY": "o/r",
+                "CI_READ_TOKEN": "x", "APPROVER_TOKEN": "x", "TRUSTED_AUTHORS": "bot"}
+        for extra, expected in (({"EXTRA_REQUIRED_CHECKS": " E2E Tests, ,"}, frozenset({"E2E Tests"})),
+                                ({}, frozenset())):
+            with self.subTest(extra=extra), patch.dict(os.environ, {**base, **extra}, clear=True), \
+                    patch.object(completion, "reconcile") as reconcile:
+                self.assertEqual(completion.main(), 0)
+                self.assertEqual(reconcile.call_args.args[-1], expected)
 
     @patch.dict(os.environ, {"GITHUB_EVENT_NAME": "workflow_run"}, clear=True)
     def test_missing_configuration_fails_with_annotation(self):

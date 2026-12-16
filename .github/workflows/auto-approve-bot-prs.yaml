@@ -35,6 +35,10 @@ on:
         description: 'Comma-separated labels that keep a PR for a person, e.g. backport-ai-resolved. A PR carrying one is never approved.'
         type: string
         default: ''
+      extra-required-checks:
+        description: 'Completion mode only. Comma-separated GitHub Actions check names, e.g. E2E Tests, that must also pass on the backport head; missing, pending, skipped or failed blocks approval.'
+        type: string
+        default: ''
     secrets:
       gh-access-token:
         description: 'GitHub PAT for approving PRs (must be different identity from PR author). Also used for merging when merge-token is omitted.'
@@ -116,3 +120,4 @@ jobs:
           ci-read-token: ${{ secrets.ci-read-token || github.token }} # zizmor: ignore[secrets-outside-env] -- read identity is separate from approval
           trusted-authors: ${{ inputs.trusted-authors }}
           skip-labels: ${{ inputs.skip-labels }}
+          extra-required-checks: ${{ inputs.extra-required-checks }}

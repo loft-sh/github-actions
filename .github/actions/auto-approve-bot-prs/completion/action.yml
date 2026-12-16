@@ -13,6 +13,12 @@ inputs:
   skip-labels:
     description: Comma-separated labels that leave the PR for a person.
     default: ''
+  extra-required-checks:
+    description: >-
+      Comma-separated GitHub Actions check names that must also have run and
+      succeeded on the head, on top of the base branch's required checks.
+      Missing, pending, skipped or failed leaves the PR unapproved.
+    default: ''
 runs:
   using: composite
   steps:
@@ -23,4 +29,5 @@ runs:
         APPROVER_TOKEN: ${{ inputs.github-token }}
         TRUSTED_AUTHORS: ${{ inputs.trusted-authors }}
         SKIP_LABELS: ${{ inputs.skip-labels }}
+        EXTRA_REQUIRED_CHECKS: ${{ inputs.extra-required-checks }}
       run: python3 "$GITHUB_ACTION_PATH/../src/on-ci-completion.py"

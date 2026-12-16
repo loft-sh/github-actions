@@ -122,6 +122,21 @@ def green(requirements, runs, statuses):
                 raise Skip(f"required status {name!r} is pending or unsuccessful")
 
 
+def passed(names, runs):
+    """Caller-named GitHub Actions checks that must have run and passed on the head.
+
+    Stricter than a required check: skipped does not count, because a job skipped
+    after a failed dependency never ran its tests. A commit status or another
+    app's check run with the same name cannot satisfy it."""
+    for name in sorted(names):
+        matching = [c for c in runs if c["name"] == name and c["app"]["id"] == GITHUB_ACTIONS_APP]
+        if not matching:
+            raise Skip(f"extra required check {name!r} has not run on this head")
+        check = max(matching, key=rank)
+        if check["status"] != "completed" or check["conclusion"] != "success":
+            raise Skip(f"extra required check {name!r} is pending or has not passed")
+
+
 def eligible(pr, repo, sha, authors, skip_labels):
     return (
         pr["state"] == "open" and not pr["draft"]
@@ -146,12 +161,15 @@ def bot_pass(runs):
         raise Skip("the QA review gate did not give this head the bot pass; a person approves it")
 
 
-def gate(api, repo, pr):
+def gate(api, repo, pr, extra_checks=frozenset()):
     if pr["mergeable"] is not True:
         raise Skip("mergeability is unknown or conflicted; rerun after resolving")
     requirements = required_checks(api, repo, pr["base"]["ref"])
     runs, statuses = check_signals(api, repo, pr["head"]["sha"])
     green(requirements, runs, statuses)
+    # Extra checks gate the tested head only: pull_request workflows report there,
+    # and the test-merge commit below may carry no run of them at all.
+    passed(extra_checks, runs)
     bot_pass(runs)
     # GitHub prefers test-merge results when they exist. Never fall back to a
     # green head if the current test merge has published non-green checks.
@@ -177,7 +195,7 @@ def wait_for_mergeability(reader, path, pr, repo, sha, authors, skip_labels):
     return pr
 
 
-def evaluate(reader, approver, repo, event, authors, skip_labels):
+def evaluate(reader, approver, repo, event, authors, skip_labels, extra_checks=frozenset()):
     run = event["workflow_run"]
     if (event["action"] != "completed" or run["status"] != "completed"
             or run["event"] != "pull_request"
@@ -190,19 +208,22 @@ def evaluate(reader, approver, repo, event, authors, skip_labels):
     # Do not trust workflow_run.pull_requests, which can be empty on reruns.
     # Resolve the exact completed commit, then read current PR policy from API.
     candidates = reader.items(f"repos/{repo}/commits/{sha}/pulls?per_page=100")
-    evaluate_candidates(reader, approver, repo, candidates, authors, skip_labels, sha)
+    evaluate_candidates(reader, approver, repo, candidates, authors, skip_labels, sha, extra_checks)
 
 
-def reconcile(reader, approver, repo, authors, skip_labels):
+def reconcile(reader, approver, repo, authors, skip_labels, extra_checks=frozenset()):
     candidates = reader.items(f"repos/{repo}/pulls?state=open&per_page=100")
-    evaluate_candidates(reader, approver, repo, candidates, authors, skip_labels)
+    evaluate_candidates(reader, approver, repo, candidates, authors, skip_labels,
+                        extra_checks=extra_checks)
 
 
-def evaluate_candidates(reader, approver, repo, candidates, authors, skip_labels, sha=None):
+def evaluate_candidates(reader, approver, repo, candidates, authors, skip_labels, sha=None,
+                        extra_checks=frozenset()):
     failures = 0
     for candidate in candidates:
         try:
-            evaluate_candidate(reader, approver, repo, candidate, authors, skip_labels, sha)
+            evaluate_candidate(reader, approver, repo, candidate, authors, skip_labels, sha,
+                               extra_checks)
         except Exception as exc:
             if sha is not None:
                 raise
@@ -214,7 +235,8 @@ def evaluate_candidates(reader, approver, repo, candidates, authors, skip_labels
         raise RuntimeError(f"{failures} reconciliation candidate(s) failed")
 
 
-def evaluate_candidate(reader, approver, repo, candidate, authors, skip_labels, sha):
+def evaluate_candidate(reader, approver, repo, candidate, authors, skip_labels, sha,
+                       extra_checks=frozenset()):
     number = candidate["number"]
     if type(number) is not int or number <= 0:
         raise ValueError("invalid PR number")
@@ -228,7 +250,7 @@ def evaluate_candidate(reader, approver, repo, candidate, authors, skip_labels, 
         return
     try:
         pr = wait_for_mergeability(reader, path, pr, repo, sha, authors, skip_labels)
-        gate(reader, repo, pr)
+        gate(reader, repo, pr, extra_checks)
         login = approver.api("user")["login"]
         if login == pr["user"]["login"]:
             raise Skip("approver is the PR author")
@@ -246,17 +268,25 @@ def evaluate_candidate(reader, approver, repo, candidate, authors, skip_labels, 
                 or current["base"]["ref"] != pr["base"]["ref"]
                 or current["base"]["sha"] != pr["base"]["sha"]):
             raise Skip("PR eligibility, head or base changed during evaluation")
-        gate(reader, repo, current)
+        gate(reader, repo, current, extra_checks)
         # commit_id prevents a racing push receiving approval for its new SHA.
         review = approver.api(f"{path}/reviews", {
             "commit_id": sha, "event": "APPROVE",
-            "body": "Approved by the shared backport workflow after all required checks passed.",
+            "body": ("Approved by the shared backport workflow after all required checks passed."
+                     if not extra_checks else
+                     "Approved by the shared backport workflow after all required checks and "
+                     + ", ".join(sorted(extra_checks)) + " passed."),
         })
         if review["state"] != "APPROVED" or review["commit_id"] != sha:
             raise ValueError("could not verify approval")
         print(f"PR #{number}: approved tested commit {sha}")
     except Skip as exc:
         print(f"PR #{number}: skip: {exc}")
+
+
+def extra_required_checks(value):
+    """Comma-separated check names; surrounding whitespace and empty entries are ignored."""
+    return frozenset(name.strip() for name in value.split(",") if name.strip())
 
 
 def main():
@@ -270,11 +300,12 @@ def main():
         reader, approver = GitHub(os.environ["CI_READ_TOKEN"]), GitHub(os.environ["APPROVER_TOKEN"])
         authors = set(os.environ["TRUSTED_AUTHORS"].split(","))
         labels = {s.strip().lower() for s in os.environ.get("SKIP_LABELS", "").split(",") if s.strip()}
+        extra = extra_required_checks(os.environ.get("EXTRA_REQUIRED_CHECKS", ""))
         if event_name == "schedule":
-            reconcile(reader, approver, repo, authors, labels)
+            reconcile(reader, approver, repo, authors, labels, extra)
         else:
             event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-            evaluate(reader, approver, repo, event, authors, labels)
+            evaluate(reader, approver, repo, event, authors, labels, extra)
     except Exception as exc:
         # Never print an API body, token, or attacker-controlled workflow command.
         detail = str(exc) if isinstance(exc, ApiFailure) else type(exc).__name__
