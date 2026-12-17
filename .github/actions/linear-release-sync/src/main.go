@@ -309,6 +309,13 @@ func (s *issueSyncer) syncIssue(ctx context.Context, issueID string) error {
 		return nil
 	}
 
+	// Linear rejects comments on archived issues, and released backport copies get archived routinely.
+	if issueDetails.Archived {
+		s.logger.Info("Skipping archived issue", "issueID", issueID)
+		s.skipped++
+		return nil
+	}
+
 	releasedStateID, err := s.releasedStateID(ctx, issueDetails.TeamName)
 	if err != nil {
 		s.logger.Error("Failed to get released state for team", "issueID", issueID, "team", issueDetails.TeamName, "error", err)
