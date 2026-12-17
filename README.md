@@ -1260,9 +1260,9 @@ on findings.
 
 ### CVE Scan
 
-Scans a container image for CVEs with a swappable scanner backend (Snyk ships
-first) and reports via Slack, a short markdown summary, and the scanner's own
-SARIF for the Security tab. Three
+Scans a container image for CVEs with a swappable scanner backend (Snyk by
+default, or Mend) and reports via Slack, a short markdown summary, and SARIF
+for the Security tab. Three
 outcomes, handled differently on purpose: a **scanner error** (registry
 failure, timeout) never fails the job; **findings** only fail it when
 `block-on-findings: true` is explicitly turned on, so the default is
@@ -1319,10 +1319,11 @@ jobs:
 **Inputs:**
 
 - `image-ref` (required): full registry reference to scan
-- `dockerfile-path` (optional, default: empty): passed to the scanner as `--file` for base-image remediation advice; it does not change which vulnerabilities are found
-- `scanner` (optional, default: `snyk`): selects `src/scanners/<scanner>.sh`
-- `scanner-token` (required by the snyk adapter): named generically so a tool swap never renames this input
-- `scanner-version` (optional, default: empty): scanner CLI version to install and checksum-verify; empty uses the Renovate-managed pin in the adapter script
+- `dockerfile-path` (optional, default: empty): snyk only; passed as `--file` for base-image remediation advice; it does not change which vulnerabilities are found
+- `scanner` (optional, default: `snyk`): `snyk` or `mend`; selects `src/scanners/<scanner>.sh`
+- `scanner-token` (required): the Snyk API token, or the Mend user key; named generically so a tool swap never renames this input
+- `scanner-url` / `scanner-user` / `scanner-organization` (required by the mend adapter, ignored by snyk): the Mend environment URL, the email of the (service) user the key belongs to, and the organization UUID
+- `scanner-version` (optional, default: empty): snyk only; the CLI version to install and checksum-verify, empty uses the Renovate-managed pin in the adapter script. Must stay empty with `mend`, which always installs Mend's latest CLI
 - `severity-threshold` (optional, default: `high`)
 - `enabled` (optional, default: `true`): kill switch; resolves toward scanning on an unrecognised value
 - `block-on-findings` (optional, default: `false`): advisory vs. blocking posture
@@ -1334,9 +1335,9 @@ jobs:
 
 - `has-vulnerabilities`, `critical-count`, `high-count`, `medium-count`, `low-count`, `result-json`
 - `scanner-error`: `true` if the scan couldn't complete — distinct both from finding CVEs and from a setup error, which fails the job
-- `report-path`, `sarif-path` (written by the scanner), `summary` (Slack-ready text)
+- `report-path`, `sarif-path` (written by the adapter), `summary` (Slack-ready text)
 
-See [cve-scan README](./.github/actions/cve-scan/README.md) for suppressing findings via `.snyk`, the scanner-adapter exit-code contract, how to resolve the image tag per repo, and the SARIF upload example.
+See [cve-scan README](./.github/actions/cve-scan/README.md) for suppressing Snyk findings via `.snyk`, how the Mend adapter reads results, the scanner-adapter exit-code contract, how to resolve the image tag per repo, and the SARIF upload example.
 
 ### Scheduled CVE Scan
 
