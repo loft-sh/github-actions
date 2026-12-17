@@ -7,6 +7,7 @@ A GitHub Action that syncs Linear issues to the "Released" state when a GitHub r
 - Fetches all team keys from Linear to filter false positive issue IDs (e.g. `pr-3354`, `snap-1`)
 - Drops IDs whose number is `0` or starts with a zero (e.g. the StatefulSet ordinal `pod-0`, where `POD` is a real team key), since Linear issue numbers start at 1
 - Extracts Linear issue IDs from PR descriptions (e.g., `ENG-1234`, `DEVOPS-471`)
+- Ignores IDs that directly follow a letter, digit or `-`, such as the project ID `P-ENGVML-1559` or the slug in a Linear URL
 - Strict time-based filtering: only includes PRs merged before the release was published
 - Moves issues from "Ready for Release" to "Released" state (only issues in that state are moved)
 - Adds release comments with version and date
@@ -15,6 +16,7 @@ A GitHub Action that syncs Linear issues to the "Released" state when a GitHub r
 - Classifies a release as stable from the tag name: a tag with no semver prerelease component (e.g. `v0.34.4`) or one beginning with `patch` (e.g. `v0.28.2-patch.1`) is treated as a real release and syncs, while `-rc`/`-alpha`/`-beta`/`-dev`/`-pre`/`-next` tags are prereleases and are skipped. The tag is used rather than GitHub's `prerelease` flag because that flag is human-set and a release is often published as a prerelease first and promoted to stable later
 - Skips CVE issues automatically
 - Skips archived issues, since Linear rejects comments on them (released backport copies are archived routinely); a mutation failure on a live issue still fails the run
+- Skips issues whose team has no released state (e.g. Customer Engineering ends at Done); an issue in "Ready for Release" there still fails the run, since its team or `released-state-name` is misconfigured
 - For a stable patch release of `loft-enterprise` (pipeline "vCluster Platform") or `vcluster-pro` (pipeline "vCluster"), moves the "Announce in #customer-engineering" task under the release's "`<pipeline>` vX.Y.Z Post Release Activities" checklist to the team's "In Progress" state, looked up by name since a lower-position started state such as "Parked" reads as on hold. That start is what makes linear-webhook-service post the customer announcement (rule R8). The task must be attached to that release, matched the way R8 matches it, since R8 announces the attached release: a task moved to the next release, or one whose checklist title omits the pipeline and could mean either product, is left alone with a warning. Draft releases are never announced. A task that is already started, completed or canceled is left alone. If more than one task matches (a duplicated checklist), none is started, so the announcement cannot post twice; the warning names the tasks. A missing task or a failed lookup logs a warning naming the manual remedy and never fails the sync. Minor releases (`X.Y.0`) and prereleases are skipped (DEVOPS-1960)
 - Supports dry-run mode for previewing changes
 

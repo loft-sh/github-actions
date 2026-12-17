@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -268,20 +269,49 @@ func TestSyncIssueSkipsArchivedIssues(t *testing.T) {
 }
 
 func TestSyncIssueSkipsTeamWithoutReleasedState(t *testing.T) {
+	done := fakeIssue{team: "Customer Engineering", state: "Done", stateID: "done-state"}
 	fake := &fakeLinear{
-		issues:     map[string]fakeIssue{"ce-1": readyIssue("Customer Engineering", "")},
+		issues:     map[string]fakeIssue{"ce-1": done, "ce-2": done},
 		noReleased: map[string]bool{"Customer Engineering": true},
 	}
 	syncer := newTestSyncer(t, fake, "", "", "v5.1.0-alpha.1", false)
 
-	if err := syncer.syncIssue(context.Background(), "ce-1"); err != nil {
-		t.Fatalf("issue in a team without a released state returned error: %v", err)
+	for _, id := range []string{"ce-1", "ce-2"} {
+		if err := syncer.syncIssue(context.Background(), id); err != nil {
+			t.Fatalf("%s: issue in a team without a released state returned error: %v", id, err)
+		}
 	}
-	if syncer.skipped != 1 || syncer.released != 0 {
-		t.Errorf("skipped=%d released=%d, want skipped=1 released=0", syncer.skipped, syncer.released)
+	if syncer.skipped != 2 || syncer.released != 0 {
+		t.Errorf("skipped=%d released=%d, want skipped=2 released=0", syncer.skipped, syncer.released)
 	}
 	if len(fake.mutatedIssues) != 0 {
 		t.Errorf("issue was mutated: %v", fake.mutatedIssues)
+	}
+	// The miss costs the state query plus the state listing for the error text, once per team.
+	if fake.stateLookups != 2 {
+		t.Errorf("stateLookups=%d, want 2 (miss cached per team)", fake.stateLookups)
+	}
+}
+
+func TestSyncIssueFailsReadyIssueInTeamWithoutReleasedState(t *testing.T) {
+	fake := &fakeLinear{
+		issues: map[string]fakeIssue{
+			"eng-1": {team: "Engineering", state: "Done", stateID: "done-state"},
+			"eng-2": readyIssue("Engineering", ""),
+		},
+		noReleased: map[string]bool{"Engineering": true},
+	}
+	syncer := newTestSyncer(t, fake, "", "", "v5.1.0-alpha.1", false)
+
+	if err := syncer.syncIssue(context.Background(), "eng-1"); err != nil {
+		t.Fatalf("non-ready issue returned error: %v", err)
+	}
+	err := syncer.syncIssue(context.Background(), "eng-2")
+	if !errors.Is(err, ErrNoWorkflowFound) {
+		t.Fatalf("ready issue err=%v, want ErrNoWorkflowFound", err)
+	}
+	if syncer.skipped != 1 || syncer.released != 0 || len(fake.mutatedIssues) != 0 {
+		t.Errorf("skipped=%d released=%d mutations=%v, want skipped=1 released=0 none", syncer.skipped, syncer.released, fake.mutatedIssues)
 	}
 }
 

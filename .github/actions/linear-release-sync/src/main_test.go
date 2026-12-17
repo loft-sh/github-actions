@@ -766,6 +766,7 @@ func TestIssueIDs_RequiresBoundaryBeforeID(t *testing.T) {
 		{name: "space separated ids", body: "ENG-1 ENG-2", expected: []string{"eng-1", "eng-2"}},
 		{name: "id after newline", body: "Fixes:\nENG-1", expected: []string{"eng-1"}},
 		{name: "id in brackets", body: "[ENG-1](https://example.com)", expected: []string{"eng-1"}},
+		{name: "id in markdown italics", body: "Fixes _ENG-1_", expected: []string{"eng-1"}},
 		{name: "project id next to real id", body: "Closes ENG-1, part of P-ENGVML-1559", expected: []string{"eng-1"}},
 	}
 
