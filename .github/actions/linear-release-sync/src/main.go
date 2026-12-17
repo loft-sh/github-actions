@@ -268,16 +268,27 @@ type issueSyncer struct {
 
 	// releasedStateIDByTeam caches team name -> released state ID.
 	releasedStateIDByTeam map[string]string
-	released              int
-	skipped               int
+	// releasedStateMissByTeam caches team name -> ErrNoWorkflowFound, so a team without the state is looked up once.
+	releasedStateMissByTeam map[string]error
+	released                int
+	skipped                 int
 }
 
 // releasedStateID returns the released state ID for a team, looking it up once.
 func (s *issueSyncer) releasedStateID(ctx context.Context, teamName string) (string, error) {
+	if err, ok := s.releasedStateMissByTeam[teamName]; ok {
+		return "", err
+	}
 	if stateID, ok := s.releasedStateIDByTeam[teamName]; ok {
 		return stateID, nil
 	}
 	stateID, err := s.client.WorkflowStateID(ctx, s.releasedStateName, teamName)
+	if errors.Is(err, ErrNoWorkflowFound) {
+		if s.releasedStateMissByTeam == nil {
+			s.releasedStateMissByTeam = make(map[string]error)
+		}
+		s.releasedStateMissByTeam[teamName] = err
+	}
 	if err != nil {
 		return "", err
 	}
@@ -289,7 +300,7 @@ func (s *issueSyncer) releasedStateID(ctx context.Context, teamName string) (str
 	return stateID, nil
 }
 
-// syncIssue applies the release to one issue. Filtered issues count as skipped, not failed.
+// syncIssue applies the release to one issue. Filtered, archived and unreleasable issues count as skipped, not failed.
 func (s *issueSyncer) syncIssue(ctx context.Context, issueID string) error {
 	issueDetails, err := s.client.GetIssueDetails(ctx, issueID)
 	if err != nil {
@@ -317,6 +328,13 @@ func (s *issueSyncer) syncIssue(ctx context.Context, issueID string) error {
 	}
 
 	releasedStateID, err := s.releasedStateID(ctx, issueDetails.TeamName)
+	// A team without the released state (Customer Engineering ends at Done) cannot be released.
+	// A ready issue there still fails: its team, or the released-state-name input, is misconfigured.
+	if errors.Is(err, ErrNoWorkflowFound) && issueDetails.StateName != s.readyForReleaseStateName {
+		s.logger.Info("Skipping issue from a team without a released state", "issueID", issueID, "team", issueDetails.TeamName)
+		s.skipped++
+		return nil
+	}
 	if err != nil {
 		s.logger.Error("Failed to get released state for team", "issueID", issueID, "team", issueDetails.TeamName, "error", err)
 		return err

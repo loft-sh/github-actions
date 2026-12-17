@@ -8,7 +8,8 @@ import (
 )
 
 var issuesInBodyREs = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)(?P<issue>[a-zA-Z]{2,10}-\d{1,5})`),
+	// The id must not follow a letter, digit or -, so P-ENGVML-1559 (a project id) and URL slugs do not match.
+	regexp.MustCompile(`(?i)(?:^|[^a-zA-Z0-9-])(?P<issue>[a-zA-Z]{2,10}-\d{1,5})`),
 }
 
 // ValidTeamKeys holds a set of known Linear team keys (lowercase) for filtering

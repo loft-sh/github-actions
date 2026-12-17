@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -31,6 +32,7 @@ type fakeLinear struct {
 	mu            sync.Mutex
 	issues        map[string]fakeIssue
 	failComment   map[string]bool
+	noReleased    map[string]bool // teams whose workflow has no Released state
 	stateLookups  int
 	mutatedIssues []string
 }
@@ -63,7 +65,13 @@ func (f *fakeLinear) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"data":{"%s":{"success":true}}}`, name)
 	case strings.Contains(req.Query, "workflowStates"):
 		f.stateLookups++
+		if team, _ := req.Variables["team"].(string); f.noReleased[team] {
+			fmt.Fprint(w, `{"data":{"workflowStates":{"nodes":[]}}}`)
+			return
+		}
 		fmt.Fprintf(w, `{"data":{"workflowStates":{"nodes":[{"id":%q}]}}}`, fakeReleasedStateID)
+	case strings.Contains(req.Query, "teams("):
+		fmt.Fprint(w, `{"data":{"teams":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":""}}}}`)
 	case strings.Contains(req.Query, "comments("):
 		issue := f.issues[strings.TrimPrefix(req.Variables["id"].(string), "uuid-")]
 		nodes := make([]map[string]string, 0, len(issue.comments))
@@ -257,6 +265,64 @@ func TestSyncIssueSkipsArchivedIssues(t *testing.T) {
 				t.Errorf("archived issue reached Linear: stateLookups=%d mutations=%v", fake.stateLookups, fake.mutatedIssues)
 			}
 		})
+	}
+}
+
+func TestSyncIssueSkipsTeamWithoutReleasedState(t *testing.T) {
+	done := fakeIssue{team: "Customer Engineering", state: "Done", stateID: "done-state"}
+	fake := &fakeLinear{
+		issues:     map[string]fakeIssue{"ce-1": done, "ce-2": done},
+		noReleased: map[string]bool{"Customer Engineering": true},
+	}
+	syncer := newTestSyncer(t, fake, "", "", "v5.1.0-alpha.1", false)
+
+	for _, id := range []string{"ce-1", "ce-2"} {
+		if err := syncer.syncIssue(context.Background(), id); err != nil {
+			t.Fatalf("%s: issue in a team without a released state returned error: %v", id, err)
+		}
+	}
+	if syncer.skipped != 2 || syncer.released != 0 {
+		t.Errorf("skipped=%d released=%d, want skipped=2 released=0", syncer.skipped, syncer.released)
+	}
+	if len(fake.mutatedIssues) != 0 {
+		t.Errorf("issue was mutated: %v", fake.mutatedIssues)
+	}
+	// The miss costs the state query plus the state listing for the error text, once per team.
+	if fake.stateLookups != 2 {
+		t.Errorf("stateLookups=%d, want 2 (miss cached per team)", fake.stateLookups)
+	}
+}
+
+func TestSyncIssueFailsReadyIssueInTeamWithoutReleasedState(t *testing.T) {
+	fake := &fakeLinear{
+		issues: map[string]fakeIssue{
+			"eng-1": {team: "Engineering", state: "Done", stateID: "done-state"},
+			"eng-2": readyIssue("Engineering", ""),
+		},
+		noReleased: map[string]bool{"Engineering": true},
+	}
+	syncer := newTestSyncer(t, fake, "", "", "v5.1.0-alpha.1", false)
+
+	if err := syncer.syncIssue(context.Background(), "eng-1"); err != nil {
+		t.Fatalf("non-ready issue returned error: %v", err)
+	}
+	err := syncer.syncIssue(context.Background(), "eng-2")
+	if !errors.Is(err, ErrNoWorkflowFound) {
+		t.Fatalf("ready issue err=%v, want ErrNoWorkflowFound", err)
+	}
+	if syncer.skipped != 1 || syncer.released != 0 || len(fake.mutatedIssues) != 0 {
+		t.Errorf("skipped=%d released=%d mutations=%v, want skipped=1 released=0 none", syncer.skipped, syncer.released, fake.mutatedIssues)
+	}
+}
+
+func TestSyncIssueFailsOnMissingIssue(t *testing.T) {
+	syncer := newTestSyncer(t, &fakeLinear{}, "", "", "v5.1.0-alpha.1", false)
+
+	if err := syncer.syncIssue(context.Background(), "engvml-1559"); err == nil {
+		t.Fatal("missing issue returned nil, want error")
+	}
+	if syncer.skipped != 0 {
+		t.Errorf("skipped=%d, want 0", syncer.skipped)
 	}
 }
 
