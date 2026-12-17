@@ -824,6 +824,9 @@ def decide_comment(event, override_logins, check_name, test_check="qa-test-run",
     if verb == "human":
         if comment.get("author_association") not in MEMBER_ASSOCIATIONS:
             return {"skip": f"{author or 'unknown'} may not ask for a QA review here", "pr_number": issue.get("number")}
+        if issue.get("draft"):
+            return {"skip": "the PR is a draft; mark it ready for review, then comment the command again",
+                    "pr_number": issue.get("number")}
         return {
             "check": {"name": check_name, "head_sha": None, "conclusion": "action_required",
                       "external_id": HUMAN_EXTERNAL_ID, "title": "QA review: a QA engineer decides",

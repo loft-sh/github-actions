@@ -366,6 +366,21 @@ def test_human_request_by_outsider_is_ignored():
     assert "skip" in gate.decide_comment(event, set(), "qa-review")
 
 
+def test_human_request_on_a_draft_is_refused_with_the_reason():
+    event = comment_event("/qa-review human", login="dev-x")
+    event["issue"]["draft"] = True
+    decision = gate.decide_comment(event, set(), "qa-review")
+    assert "draft" in decision["skip"] and decision["pr_number"] == 1
+    event["issue"]["draft"] = False
+    assert gate.decide_comment(event, set(), "qa-review")["request_qa_review"] is True
+
+
+def test_override_works_on_a_draft():
+    event = comment_event("/qa-review override ok")
+    event["issue"]["draft"] = True
+    assert "skip" not in gate.decide_comment(event, {"sowmyav27"}, "qa-review")
+
+
 def test_command_must_open_the_first_line():
     assert "skip" in gate.decide_comment(comment_event("please /qa-review override x"), {"sowmyav27"}, "qa-review")
     assert "skip" in gate.decide_comment(comment_event("/test-e2e pr"), {"sowmyav27"}, "qa-review")

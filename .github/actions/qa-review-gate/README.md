@@ -185,6 +185,8 @@ Comments on the PR:
   `qa-review` as action_required until a person decides. The `slack-details`
   output then holds a Slack text with the PR link and a mention of the QA Slack group; the reusable workflow posts it when the
   caller passes the `slack-webhook-url` secret.
+  On a draft PR the gate refuses the request and replies with the reason: mark the
+  PR ready for review first. `/qa-review override` works on a draft.
 
 After the e2e workflow finishes (`workflow_run`, mode `ci`), the action finds the
 open PR for the run (from the event, or from the run's head commit when the run was
