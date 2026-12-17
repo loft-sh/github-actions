@@ -35,10 +35,18 @@ Event shapes, all read from GITHUB_EVENT_PATH:
   so the repo's auto-approve workflow can approve it. A later head of a backport keeps the pass
   while the approval of `vcluster-bot-approver` is on it: GitHub moves that approval to a new
   head only when the push left the diff unchanged (a rebase). Any other later
-  head, whoever pushed it, gets no free pass: the gate grades it like a PR a person opened. A diff with no QA-owned path passes
+  head, whoever pushed it, gets no free pass: the gate grades it like a PR a person opened.
+  With `backport-pass`, a backport head a person pushed passes `qa-review` (not the bot pass)
+  and only `qa-test-run` is graded; a panel `block` still fails it. A diff with no QA-owned path passes
   both checks; a diff with one gets the checks that wait for the panel and the e2e run. (A bot
   backport keeps the original author on its commits, so authorship cannot tell a bot push from
   a person's.) An e2e run that finishes later on that head does not grade it: the bot pass stays.
+- pull_request with `review-paths` set: a PR outside the QA-owned paths that touches a review path
+  gets a waiting `qa-review` (comment `/vcluster-review`; the dispatcher starts the panel on the
+  QA-owned paths only) and a green `qa-test-run`. Any finished panel review of the current head and
+  base passes `qa-review` there, `block` included: the gate asks that the panel reviewed the commit,
+  and only a QA-owned path lets the QA verdict block. `not_run` (a failed run) keeps it waiting. A
+  head that a `review-exempt-logins` login pushed to a PR one of them opened passes as out of scope.
 
 Every decision is a plain dict so the tests never touch the network; `apply` is the only
 function that creates check-runs.
@@ -90,6 +98,8 @@ DEFAULT_TREES = f"{REPORT_ARTIFACT}="
 TREES_EXTERNAL_ID = "qa-review-gate:trees:"
 OPENER_EXTERNAL_ID = "qa-review-gate-provisional-opener"
 BOT_EXTERNAL_ID = "qa-review-gate:bot"
+# A head a person pushed to a bot backport: green, but never the bot pass the auto-approve workflow reads.
+BACKPORT_EXTERNAL_ID = "qa-review-gate:backport"
 OVERRIDE_EXTERNAL_ID = "qa-review-gate:override"
 HUMAN_EXTERNAL_ID = "qa-review-gate:human"
 VERDICT_EXTERNAL_ID = "qa-review-gate:verdict"
@@ -105,6 +115,10 @@ BACKPORT_APPROVER = "vcluster-bot-approver"  # the auto-approve workflow's accou
 # a PR outside them never gets the panel, so the gate passes it as out of QA scope itself.
 DEFAULT_QA_PATHS = "e2e*/**,staging/github.com/loft-sh/vcluster/e2e/**,.github/workflows/e2e*.yaml"
 SCOPE_EXTERNAL_ID = "qa-review-gate:scope"
+OUTSIDE_NOTE = ("This PR comes from outside the organization. Before you comment `/vcluster-review`, read "
+                "every commit since the last review: the review runs on whatever head the PR has when it "
+                "starts. Skip it and ask in #dev-operations if a commit touches CI, scripts or e2e tests for "
+                "no clear reason, or carries text aimed at the reviewer.")
 OVERRIDE_HINT = ("Override with `/qa-review override [<reason>]` (`/qa-review override <sha> "
                  "[<reason>]` when the panel has not posted on this head).")
 
@@ -221,6 +235,37 @@ def qa_owned(files, patterns):
             and any(matches(parts, pattern.split("/")) for pattern in patterns)]
 
 
+def parse_review(paths_text, exempt_text=""):
+    """The panel-review scope from `review-paths` and `review-exempt-logins`, or None when no
+    review path is set: the gate then grades by the QA-owned paths alone, as before."""
+    paths = parse_paths(paths_text)
+    if not paths:
+        return None
+    return {"paths": paths, "exempt": {s.strip() for s in (exempt_text or "").split(",") if s.strip()}}
+
+
+def review_scope(files, review, pr, sender):
+    """The files outside the QA-owned paths whose commit still needs a panel review before the
+    PR merges: those under `review-paths`, unless an exempt login opened the PR and an exempt
+    login pushed this head (Renovate opens its PRs as renovate[bot], and a dependency updater
+    app may push the next head). A head anyone else pushed to such a PR needs the review."""
+    if not review:
+        return []
+    author = (pr.get("user") or {}).get("login", "")
+    if author in review["exempt"] and sender in review["exempt"]:
+        return []
+    return qa_owned(files, review["paths"])
+
+
+def outside_note(pr):
+    """The reminder for the member who triggers a review on a PR from outside the organization.
+    An app's PR carries the association NONE too; it is no outside author."""
+    association = pr.get("author_association")
+    if (pr.get("user") or {}).get("type") == "Bot":
+        return ""
+    return f"\n\n{OUTSIDE_NOTE}" if association and association not in MEMBER_ASSOCIATIONS else ""
+
+
 def full_pr_files(repo, number, token, same):
     """Every file of a PR from the paginated list, for a compare at its cap. The list answers
     for the PR's current head, so it counts only while `same(pr)` holds before and after."""
@@ -291,7 +336,7 @@ def scope_may_write(runs, base):
     newest = max(runs, key=lambda run: run.get("id", 0), default=None)
     if not newest or kind(newest) == SCOPE_EXTERNAL_ID:
         return True
-    if kind(newest) in (OVERRIDE_EXTERNAL_ID, BOT_EXTERNAL_ID, HUMAN_EXTERNAL_ID):
+    if kind(newest) in (OVERRIDE_EXTERNAL_ID, BOT_EXTERNAL_ID, HUMAN_EXTERNAL_ID, BACKPORT_EXTERNAL_ID):
         return False
     return base_of(newest) != base
 
@@ -305,11 +350,13 @@ def current_base(repo, number, token):
     return ((gh_api([f"repos/{repo}/pulls/{number}"], token).get("base") or {}).get("ref", ""))
 
 
-def decide_scope(event, repo, token, qa_paths, check_name, test_check="qa-test-run"):
+def decide_scope(event, repo, token, qa_paths, check_name, test_check="qa-test-run", review=None):
     """Pass a PR that touches no QA-owned path: the panel never runs on it (the dispatcher
     triggers on these paths only), so a required check would block it for nothing. The verdict
     depends on the base, so a retarget (`edited` with a base change, same head) grades again
-    and takes a pass back when the new diff is in scope."""
+    and takes a pass back when the new diff is in scope. With `review` (`review-paths`), a PR
+    outside the QA-owned paths that touches a review path waits for a panel review of this
+    commit instead: nothing starts the panel there, so the author comments `/vcluster-review`."""
     pr = event.get("pull_request") or {}
     action = event.get("action")
     if action == "edited" and not (event.get("changes") or {}).get("base"):
@@ -342,23 +389,39 @@ def decide_scope(event, repo, token, qa_paths, check_name, test_check="qa-test-r
             return placeholders("scope unknown")
         return {"skip": f"cannot list the changed files of {head[:7]} ({error}); the panel or an override decides"}
     owned = qa_owned(files, qa_paths)
+    reviewed = [] if owned else review_scope(files, review, pr, (event.get("sender") or {}).get("login", ""))
     graded = f"base {base_ref}@{base[:7]}"
-    if owned:
+    if owned or reviewed:
         if action != "edited":
             # Without a check the PR shows only "Expected", and nothing tells the author what to do.
             # A draft needs no comment when its author is one the dispatcher reviews by itself.
-            how = "mark the PR ready or comment /vcluster-review" if pr.get("draft") else "comment /vcluster-review"
+            if owned:
+                how = "mark the PR ready or comment /vcluster-review" if pr.get("draft") else "comment /vcluster-review"
+                title = f"waiting for the panel review, {how}"
+                why = (f"{len(owned)} changed file(s) under a QA-owned path, so the review "
+                       "panel decides this check. It starts by itself when a PR opens or "
+                       "leaves draft. After a push it does not: comment `/vcluster-review` "
+                       "to get a review of this commit. If the panel does not start by "
+                       "itself (an author outside the organization), a repository member "
+                       "comments `/vcluster-review`.")
+            else:
+                # The dispatcher starts the panel on QA-owned paths only, so here the author asks for it.
+                title = "waiting for a panel review of this commit, comment /vcluster-review"
+                why = (f"{len(reviewed)} changed file(s) under a review path, so this commit needs a "
+                       "review panel run before the PR merges. The panel does not start by itself "
+                       "here: comment `/vcluster-review` when the PR is ready. After a push, comment "
+                       "it again; a later round reviews only the new commits. Its findings are advice "
+                       "on this PR: any finished review passes this check, and only a QA-owned path "
+                       "lets a QA verdict block.")
             checks = [{"name": n, "head_sha": head, "conclusion": "action_required",
                        "external_id": SCOPE_EXTERNAL_ID,
-                       "title": f"{labels[n]}: waiting for the panel review, {how}",
-                       "summary": f"{len(owned)} changed file(s) under a QA-owned path, so the review "
-                                  "panel decides this check. It starts by itself when a PR opens or "
-                                  "leaves draft. After a push it does not: comment `/vcluster-review` "
-                                  "to get a review of this commit. If the panel does not start by "
-                                  "itself (an author outside the organization), a repository member "
-                                  f"comments `/vcluster-review`.\n\n{OVERRIDE_HINT}\n\n"
+                       "title": f"{labels[n]}: {title}",
+                       "summary": f"{why}{outside_note(pr)}\n\n{OVERRIDE_HINT}\n\n"
                                   f"PR: {pr.get('html_url', '')}"} for n in names if n != test_check]
-            if test_check in names:
+            if test_check in names and not owned:
+                # The test run grades new specs under a QA-owned path, and this diff has none.
+                checks.append(out_of_scope_test_run(test_check, head, graded, pr))
+            elif test_check in names:
                 # The test run waits for an e2e run, not for the panel: say which specs, or pass when there are none.
                 try:
                     waits = test_run_pending(added_specs(pr_diff(repo, base_ref, head, token, pr.get("number"))), head,
@@ -369,13 +432,29 @@ def decide_scope(event, repo, token, qa_paths, check_name, test_check="qa-test-r
                              "summary": f"Run `/test-e2e <label-filter>` with a filter covering the new specs. {OVERRIDE_HINT}"}
                 checks.append({**waits, "external_id": SCOPE_EXTERNAL_ID})
             return {"checks": checks, "request_qa_review": False, "pr_number": pr.get("number"), "base_ref": base_ref}
-        return placeholders(f"{len(owned)} file(s) in scope")
+        return placeholders(f"{len(owned or reviewed)} file(s) in scope")
     summary = (f"No changed file is under a QA-owned path ({', '.join(qa_paths)}) against {graded}, "
-               f"so the review panel does not run on this PR.\n\nPR: {pr.get('html_url', '')}")
+               f"so the review panel does not run on this PR.{exempt_note(review, pr, event)}\n\nPR: {pr.get('html_url', '')}")
     return {"checks": [{"name": n, "head_sha": head, "conclusion": "success", "external_id": SCOPE_EXTERNAL_ID,
                         "title": f"{labels[n]}: out of scope, no QA-owned path ({graded})", "summary": summary}
                        for n in names],
             "request_qa_review": False, "pr_number": pr.get("number"), "base_ref": base_ref}
+
+
+def exempt_note(review, pr, event):
+    """Why a PR in `review-paths` passes anyway: an exempt login pushed this head to its own PR."""
+    author, sender = (pr.get("user") or {}).get("login", ""), (event.get("sender") or {}).get("login", "")
+    if review and author in review["exempt"] and sender in review["exempt"]:
+        return f" @{author} opened it and @{sender} pushed this head: an exempt login's head needs no panel review."
+    return ""
+
+
+def out_of_scope_test_run(test_check, head, graded, pr):
+    """The `qa-test-run` pass of a PR with no QA-owned path: no new spec there for an e2e run to grade."""
+    return {"name": test_check, "head_sha": head, "conclusion": "success", "external_id": SCOPE_EXTERNAL_ID,
+            "title": f"QA test run: out of scope, no QA-owned path ({graded})",
+            "summary": f"No changed file is under a QA-owned path against {graded}, so no new e2e spec "
+                       f"waits for a run.\n\nPR: {pr.get('html_url', '')}"}
 
 
 def decide_bot(event, bots, check_name, test_check="qa-test-run", passed_before=lambda sha: False):
@@ -396,11 +475,26 @@ def decide_bot(event, bots, check_name, test_check="qa-test-run", passed_before=
             "pr_number": pr.get("number")}
 
 
+def backport_pass(decision, pr, check_name):
+    """`decision` with its `qa-review` check replaced by a green one: the source PR was reviewed
+    on main. The `qa-test-run` check of `decision` stays as it is."""
+    head = (pr.get("head") or {}).get("sha", "")
+    review = {"name": check_name, "head_sha": head, "conclusion": "success", "external_id": BACKPORT_EXTERNAL_ID,
+              "title": "QA review: loft-bot backport, reviewed on the source PR",
+              "summary": "A person pushed to this backport. The source PR was reviewed on main, so the QA "
+                         "review passes. A panel verdict of `block` still turns this check red.\n\n"
+                         f"PR: {pr.get('html_url', '')}"}
+    kept = [c for c in decision.get("checks") or [] if c["name"] != check_name]
+    rest = {k: v for k, v in decision.items() if k not in ("skip", "checks")}
+    return {**rest, "checks": [review, *kept], "request_qa_review": False, "pr_number": pr.get("number")}
+
+
 def decide_pull_request(event, repo, token, bots, qa_paths, check_name, test_check="qa-test-run",
-                        passed_before=lambda sha: False):
+                        passed_before=lambda sha: False, backports_pass=False, review=None):
     """A pull_request event: the trusted-bot pass first, then the QA-scope pass for any other
     PR. A trusted bot PR whose exemption was declined is graded like any other PR, so its head
-    never stays without a check."""
+    never stays without a check. With `backports_pass`, a person's push on a `backport/` bot PR
+    gets a green `qa-review` (BACKPORT_EXTERNAL_ID); its `qa-test-run` is graded as before."""
     decision = decide_bot(event, bots, check_name, test_check, passed_before=passed_before)
     if "skip" not in decision:
         return decision
@@ -414,15 +508,21 @@ def decide_pull_request(event, repo, token, bots, qa_paths, check_name, test_che
     approved = approved_backport(pr, repo, token, bots, check_name, test_check) if event.get("action") == "synchronize" else None
     if approved:
         return {"checks": approved, "request_qa_review": False, "pr_number": pr.get("number")}
-    carried = carry_override(event, repo, token, qa_paths, check_name, test_check)
+    carried = carry_override(event, repo, token, qa_paths, check_name, test_check, review)
     if carried:
         return carried
-    return decide_scope(event, repo, token, qa_paths, check_name, test_check)
+    decision = decide_scope(event, repo, token, qa_paths, check_name, test_check, review)
+    # A re-run on a head the panel, a person or an override already decided must not write over it.
+    if (backports_pass and event.get("action") == "synchronize" and bots.get(bot_pr(pr, bots)) == "backport/"
+            and scope_writable(repo, (pr.get("head") or {}).get("sha", ""), check_name, graded, token)):
+        return backport_pass(decision, pr, check_name)
+    return decision
 
 
-def carry_override(event, repo, token, qa_paths, check_name, test_check="qa-test-run"):
+def carry_override(event, repo, token, qa_paths, check_name, test_check="qa-test-run", review=None):
     """The override of the head a push built on, repeated on the new head, or None. It carries
-    only when the push adds commits on top (no rewrite) and they change no QA-owned file."""
+    only when the push adds commits on top (no rewrite) and they change no QA-owned file, nor a
+    file under `review-paths`: those commits need the panel or a new override."""
     pr = event.get("pull_request") or {}
     before, head = event.get("before") or "", (pr.get("head") or {}).get("sha", "")
     if event.get("action") != "synchronize" or not before:
@@ -438,9 +538,11 @@ def carry_override(event, repo, token, qa_paths, check_name, test_check="qa-test
     # Both names: a rename out of a QA-owned path lists the old path only as previous_filename.
     files = [n for f in listed for n in (f.get("filename", ""), f.get("previous_filename")) if n]
     # behind_by: a force push or rebase makes the three-dot compare miss what the push removed.
-    if compare.get("behind_by") != 0 or len(listed) >= COMPARE_FILE_CAP or qa_owned(files, qa_paths):
+    if (compare.get("behind_by") != 0 or len(listed) >= COMPARE_FILE_CAP or qa_owned(files, qa_paths)
+            or (review and qa_owned(files, review["paths"]))):
         return None
-    carry = f"Carried from `{before[:7]}`: the push to `{head[:7]}` changed no file under a QA-owned path."
+    under = "a QA-owned or review path" if review else "a QA-owned path"
+    carry = f"Carried from `{before[:7]}`: the push to `{head[:7]}` changed no file under {under}."
     return {"checks": [{"name": name, "head_sha": head, "conclusion": "success", "external_id": OVERRIDE_EXTERNAL_ID,
                         "title": (run.get("output") or {}).get("title") or "",
                         "summary": ((run.get("output") or {}).get("summary") or "").split("\n\nThis ")[0].split("\n\nCarried from")[0]
@@ -448,7 +550,8 @@ def carry_override(event, repo, token, qa_paths, check_name, test_check="qa-test
             "request_qa_review": False, "pr_number": pr.get("number")}
 
 
-def regrade_if_retargeted(event, repo, token, qa_paths, check_name, test_check, qa_team, run_url, panel_login):
+def regrade_if_retargeted(event, repo, token, qa_paths, check_name, test_check, qa_team, run_url, panel_login,
+                          review=None):
     """After a scope write: a retarget that landed meanwhile grades the head again, as its
     `edited` event would, so the pass just written cannot outlive the base it graded."""
     pr = event.get("pull_request") or {}
@@ -461,7 +564,7 @@ def regrade_if_retargeted(event, repo, token, qa_paths, check_name, test_check, 
         return None
     edited = {"action": "edited", "changes": {"base": {"ref": {"from": (pr.get("base") or {}).get("ref", "")}}},
               "pull_request": current, "sender": event.get("sender") or {}}
-    decision = decide_scope(edited, repo, token, qa_paths, check_name, test_check)
+    decision = decide_scope(edited, repo, token, qa_paths, check_name, test_check, review)
     if "skip" in decision:
         print(f"::notice::qa-review-gate: {decision['skip']}")
         return None
@@ -513,7 +616,7 @@ def sweep(repo, token, check_name, test_check, caller_workflow):
 
 
 def sweep_one(repo, token, number, queued_sha, qa_paths, check_name, test_check, qa_team, run_url,
-              panel_login):
+              panel_login, review=None):
     """One PR of the sweep, run under the queue of `queued_sha` (the head the `tested` job
     resolved): the QA-scope pass it would have got on `opened`, creating only what is missing
     (a retry after a partial write completes it). A PR that moved to another head since is
@@ -538,7 +641,7 @@ def sweep_one(repo, token, number, queued_sha, qa_paths, check_name, test_check,
         print(f"qa-review-gate: #{number} {head[:7]} has both checks")
         return False
     event = {"action": "opened", "pull_request": pr, "sender": pr.get("user") or {}}
-    decision = decide_scope(event, repo, token, qa_paths, check_name, test_check)
+    decision = decide_scope(event, repo, token, qa_paths, check_name, test_check, review)
     reason = decision.get("skip")
     if reason:
         print(f"::warning::qa-review-gate: #{number} {head[:7]} still lacks {', '.join(missing)} ({reason}); "
@@ -547,7 +650,8 @@ def sweep_one(repo, token, number, queued_sha, qa_paths, check_name, test_check,
     decision["checks"] = [c for c in decision["checks"] if c["name"] in missing]
     apply(decision, repo, token, qa_team, run_url, panel_login)
     print(f"qa-review-gate: #{number} {head[:7]} {decision['checks'][0]['title']} ({', '.join(missing)} created)")
-    if regrade_if_retargeted(event, repo, token, qa_paths, check_name, test_check, qa_team, run_url, panel_login):
+    if regrade_if_retargeted(event, repo, token, qa_paths, check_name, test_check, qa_team, run_url, panel_login,
+                             review):
         print(f"qa-review-gate: #{number} {head[:7]} retargeted meanwhile; graded again")
     return True
 
@@ -583,7 +687,27 @@ def decide_review(event, panel_login, check_name):
         "assign_author": verdict == "needs_human",
         "pr_number": pr.get("number"),
         "base_ref": base,
+        "verdict": verdict,
+        "classes": classes,
+        "review_url": review.get("html_url", ""),
     }
+
+
+def reviewed_check(check, verdict, classes, review_url, test_check, graded, pr):
+    """The checks for a finished panel review of a PR in `review-paths` and outside the QA-owned
+    paths: any verdict but `not_run` (a failed run) passes `qa-review`, since this gate asks only
+    that the panel reviewed the commit, and the findings stay advice in the review. `qa-test-run`
+    passes as out of scope: no QA-owned path, so no new e2e spec to run."""
+    if verdict == "not_run":
+        return [check, out_of_scope_test_run(test_check, check["head_sha"], graded, pr)]
+    found = {"pass": "no blocking finding", "needs_human": "a weak-test question in its threads",
+             "block": f"advice: {class_summary(classes)}"}[verdict]
+    passed = {**check, "conclusion": "success",
+              "title": f"QA review: the panel reviewed this commit ({found})",
+              "summary": f"The review panel finished a review of this commit with verdict `{verdict}`. No changed "
+                         "file is under a QA-owned path, so its findings are advice: answer them in the review "
+                         f"threads.\n\nClasses: {class_summary(classes)}.\n\nReview: {review_url}"}
+    return [passed, out_of_scope_test_run(test_check, check["head_sha"], graded, pr)]
 
 
 def test_run_pending(added, head, pr_number, test_check, run_hint="/test-e2e <label-filter>"):
@@ -602,8 +726,10 @@ def test_run_pending(added, head, pr_number, test_check, run_hint="/test-e2e <la
             "request_qa_review": False, "pr_number": pr_number}
 
 
-def collect_review(event, repo, token, panel_login, check_name, test_check="qa-test-run"):
-    """The verdict check-run plus, when no `qa-test-run` exists on the head yet, its opener."""
+def collect_review(event, repo, token, panel_login, check_name, test_check="qa-test-run", qa_paths=None,
+                   review=None):
+    """The verdict check-run plus, when no `qa-test-run` exists on the head yet, its opener. With
+    `review`, a PR that touches a review path and no QA-owned path passes on any finished review."""
     decision = decide_review(event, panel_login, check_name)
     if "skip" in decision:
         return decision
@@ -616,11 +742,29 @@ def collect_review(event, repo, token, panel_login, check_name, test_check="qa-t
                         "the panel reviews the new base"}
     graded = from_actions(gh_api([f"repos/{repo}/commits/{head}/check-runs?check_name={check_name}&filter=all&per_page=100"], token).get("check_runs"))
     newest = max(graded, key=lambda run: run.get("id", 0), default=None)
+    if newest and kind(newest) == BACKPORT_EXTERNAL_ID and decision["check"]["conclusion"] != "failure":
+        return {"skip": "a person's push on a bot backport passed qa-review; only a panel `block` replaces it"}
     if (newest and kind(newest) == SCOPE_EXTERNAL_ID and newest.get("conclusion") == "success"
             and base_of(newest) == decision["base_ref"]):
         # A /vcluster-review on a PR with no QA-owned path is advice: it must not block the PR,
         # only for the next commit to pass it again as out of scope.
         return {"skip": "the PR touches no QA-owned path; the panel's verdict does not replace its out-of-scope pass"}
+    if review:
+        pr = event.get("pull_request") or {}
+        base_sha = (pr.get("base") or {}).get("sha") or decision["base_ref"]
+        try:
+            files = changed_files(repo, base_sha, head, token, pr_number)
+        except GateError as error:
+            # Graded like a QA-owned PR: a block stays a block until the files can be listed.
+            print(f"::warning::qa-review-gate: cannot list the changed files of {head[:7]} ({error}); "
+                  "graded as a QA-owned PR")
+            files = None
+        if files is not None and not qa_owned(files, qa_paths or []) and qa_owned(files, review["paths"]):
+            graded = f"base {decision['base_ref']}@{base_sha[:7]}"
+            decision["checks"] = reviewed_check(decision.pop("check"), decision["verdict"], decision["classes"],
+                                                decision["review_url"], test_check, graded, pr)
+            decision["assign_author"] = False
+            return decision
     existing = from_actions(gh_api([f"repos/{repo}/commits/{head}/check-runs?check_name={test_check}"], token).get("check_runs"))
     if existing and not scope_may_write(existing, decision["base_ref"]):
         # A retry: our own provisional opener may still hide a real result behind it.
@@ -691,6 +835,22 @@ def decide_comment(event, override_logins, check_name, test_check="qa-test-run",
         }
     return {"skip": f"unknown {command} verb {verb!r}; use override [<reason>] or human",
             "pr_number": issue.get("number")}
+
+
+QA_SLACK_GROUP = "S08QG7K0PV0"  # Slack user group of the QA team; its mention notifies every member
+
+
+def slack_note(event, repo):
+    """The Slack text for a `/qa-review human` request. Title and login are user text:
+    escape the three characters Slack reads as markup."""
+    def esc(text):
+        return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    issue, comment = event.get("issue") or {}, event.get("comment") or {}
+    title = esc(" ".join((issue.get("title") or "").split())[:200])
+    author = esc((comment.get("user") or {}).get("login", "") or "someone")
+    return (f"*<{comment.get('html_url', '')}|{repo}#{issue.get('number')}: {title}>*\n"
+            f"{author} asked for a QA engineer with `/qa-review human`. "
+            f"The `qa-review` check waits for that decision. cc <!subteam^{QA_SLACK_GROUP}>")
 
 
 def parked(path):
@@ -1509,7 +1669,7 @@ def apply(decision, repo, token, qa_team, run_url, panel_login="loft-bot"):
                 continue
             since = max((run.get("id", 0) for run in runs), default=0)
         external_id = OPENER_EXTERNAL_ID if check["name"] == decision.get("opener_name") else check.get("external_id") or ""
-        if external_id not in (OVERRIDE_EXTERNAL_ID, BOT_EXTERNAL_ID, HUMAN_EXTERNAL_ID):
+        if external_id not in (OVERRIDE_EXTERNAL_ID, BOT_EXTERNAL_ID, HUMAN_EXTERNAL_ID, BACKPORT_EXTERNAL_ID):
             external_id = with_base(external_id, decision.get("base_ref", ""))
         # An out-of-scope pass comes back by itself on the next commit; every other result does not.
         note = "" if "out of scope" in check["title"] else (
@@ -1572,8 +1732,10 @@ def main():
     repo, token = os.environ["GITHUB_REPOSITORY"], os.environ["INPUT_GITHUB_TOKEN"]
     with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as fh:
         event = json.load(fh)
+    qa_paths = parse_paths(os.environ.get("INPUT_QA_PATHS", DEFAULT_QA_PATHS))
+    review = parse_review(os.environ.get("INPUT_REVIEW_PATHS", ""), os.environ.get("INPUT_REVIEW_EXEMPT_LOGINS", ""))
     if mode == "review":
-        decision = collect_review(event, repo, token, panel_login, check_name, test_check)
+        decision = collect_review(event, repo, token, panel_login, check_name, test_check, qa_paths, review)
     elif mode == "comment":
         logins = {s.strip() for s in os.environ.get("INPUT_OVERRIDE_LOGINS", "").split(",") if s.strip()}
         teams = [s.strip() for s in os.environ.get("INPUT_OVERRIDE_TEAMS", "").split(",") if s.strip()]
@@ -1590,15 +1752,16 @@ def main():
     elif mode == "bot":
         decision = decide_pull_request(event, repo, token,
                                        parse_bots(os.environ.get("INPUT_BOT_PRS", DEFAULT_BOTS)),
-                                       parse_paths(os.environ.get("INPUT_QA_PATHS", DEFAULT_QA_PATHS)),
-                                       check_name, test_check,
-                                       passed_before=lambda sha: wait_for_bot_pass(repo, sha, check_name, token))
+                                       qa_paths, check_name, test_check,
+                                       passed_before=lambda sha: wait_for_bot_pass(repo, sha, check_name, token),
+                                       backports_pass=os.environ.get("INPUT_BACKPORT_PASS", "") == "true",
+                                       review=review)
     elif mode == "sweep":
         number = os.environ.get("INPUT_PR_NUMBER", "").strip()
         if number:
             sweep_one(repo, token, int(number), os.environ.get("INPUT_QUEUED_SHA", "").strip(),
-                      parse_paths(os.environ.get("INPUT_QA_PATHS", DEFAULT_QA_PATHS)), check_name, test_check,
-                      os.environ.get("INPUT_QA_TEAM", ""), os.environ.get("INPUT_RUN_URL", ""), panel_login)
+                      qa_paths, check_name, test_check,
+                      os.environ.get("INPUT_QA_TEAM", ""), os.environ.get("INPUT_RUN_URL", ""), panel_login, review)
         else:
             sweep(repo, token, check_name, test_check, os.environ.get("INPUT_CALLER_WORKFLOW", ""))
         return 0
@@ -1613,9 +1776,12 @@ def main():
     head = apply(decision, repo, token, qa_team, run_url, panel_login)
     for check in decision.get("checks") or [decision["check"]] if head else []:
         print(f"qa-review-gate: {check['name']} -> {check['conclusion']} on {head[:7]}")
+    if head and mode == "comment" and decision["request_qa_review"] and os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+            fh.write(f"slack-details<<QA_GATE_EOF\n{slack_note(event, repo)}\nQA_GATE_EOF\n")
     if mode == "bot" and any(c.get("external_id") == SCOPE_EXTERNAL_ID for c in decision.get("checks") or []):
-        regraded = regrade_if_retargeted(event, repo, token, parse_paths(os.environ.get("INPUT_QA_PATHS", DEFAULT_QA_PATHS)),
-                                         check_name, test_check, qa_team, run_url, panel_login)
+        regraded = regrade_if_retargeted(event, repo, token, qa_paths,
+                                         check_name, test_check, qa_team, run_url, panel_login, review)
         for check in (regraded or {}).get("checks") or []:
             print(f"qa-review-gate: {check['name']} -> {check['conclusion']} on {head[:7]} (retargeted meanwhile)")
     return 0

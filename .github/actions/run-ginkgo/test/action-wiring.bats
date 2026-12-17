@@ -2,10 +2,10 @@
 # Contract tests for the composite-action seam that shell unit tests cannot run.
 
 ACTION="$BATS_TEST_DIRNAME/../action.yml"
-CONCLUSION_SCRIPT="$BATS_TEST_DIRNAME/../src/derive-conclusion.sh"
-
-@test "conclusion script is executable" {
-  [ -x "$CONCLUSION_SCRIPT" ]
+@test "all action scripts can be run directly" {
+  for script in resolve-rerun-focus execute-tests generate-summary derive-conclusion upload-report; do
+    [ -x "$BATS_TEST_DIRNAME/../src/$script.sh" ]
+  done
 }
 
 @test "declares an optional ginkgo-focus input" {

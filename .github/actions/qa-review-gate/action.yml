@@ -45,10 +45,22 @@ inputs:
     description: 'Comma-separated login:branch-prefix pairs whose PRs pass both check-runs on every head the bot itself pushed.'
     required: false
     default: 'loft-bot:backport/,vcluster-qa-bot[bot]:flake-fixer/'
+  backport-pass:
+    description: 'true: a head a person pushed to a backport/ PR of bot-prs passes qa-review (not the bot pass, so auto-approve skips it). qa-test-run is graded as before. A panel block still fails qa-review.'
+    required: false
+    default: 'false'
   qa-paths:
     description: 'Comma-separated glob patterns of the QA-owned paths the review panel runs on. A PR that touches none of them passes both check-runs as out of scope.'
     required: false
     default: 'e2e*/**,staging/github.com/loft-sh/vcluster/e2e/**,.github/workflows/e2e*.yaml'
+  review-paths:
+    description: 'Comma-separated glob patterns (the qa-paths syntax) of paths whose commit needs a finished panel review before merge, on top of the QA-owned paths. Outside the QA-owned paths the panel does not start by itself (the author comments /vcluster-review), any finished review passes qa-review and qa-test-run passes as out of scope. Empty: only the QA-owned paths, as before.'
+    required: false
+    default: ''
+  review-exempt-logins:
+    description: 'Comma-separated logins (Renovate, its dependency updater app, a bump bot): a head one of them pushed to a PR one of them opened skips the review-paths review. A head anyone else pushed is reviewed. QA-owned paths still wait for the panel.'
+    required: false
+    default: ''
   parked-paths:
     description: 'Comma-separated glob patterns (the qa-paths syntax) of e2e suites that no CI runs. New specs in a file under one are not required by the test-run check. Empty: every new spec is required.'
     required: false
@@ -98,10 +110,16 @@ inputs:
     required: false
     default: ${{ github.token }}
 
+outputs:
+  slack-details:
+    description: 'Slack text for a `/qa-review human` request the gate accepted. Empty for every other run.'
+    value: ${{ steps.gate.outputs.slack-details }}
+
 runs:
   using: composite
   steps:
     - name: Decide and publish the qa-review check-runs
+      id: gate
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
@@ -111,8 +129,11 @@ runs:
         INPUT_OVERRIDE_TEAMS: ${{ inputs.override-teams }}
         INPUT_ORG_TOKEN: ${{ inputs.org-token }}
         INPUT_BOT_PRS: ${{ inputs.bot-prs }}
+        INPUT_BACKPORT_PASS: ${{ inputs.backport-pass }}
         INPUT_QA_TEAM: ${{ inputs.qa-team }}
         INPUT_QA_PATHS: ${{ inputs.qa-paths }}
+        INPUT_REVIEW_PATHS: ${{ inputs.review-paths }}
+        INPUT_REVIEW_EXEMPT_LOGINS: ${{ inputs.review-exempt-logins }}
         INPUT_PARKED_PATHS: ${{ inputs.parked-paths }}
         INPUT_CHECK_NAME: ${{ inputs.check-name }}
         INPUT_TEST_CHECK_NAME: ${{ inputs.test-check-name }}

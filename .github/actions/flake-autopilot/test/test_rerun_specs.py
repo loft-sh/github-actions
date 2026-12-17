@@ -27,6 +27,28 @@ def listed(run_id, marker, status="completed", conclusion="success"):
             "status": status, "conclusion": conclusion, "html_url": f"https://x/runs/{run_id}"}
 
 
+class ReadRetryTest(unittest.TestCase):
+    def test_a_read_survives_one_server_error_and_a_write_is_never_repeated(self):
+        import collect_nightly
+        calls, slept = [], []
+
+        def run(cmd, **kw):
+            calls.append(cmd)
+            if len(calls) == 1 or cmd[1:3] == ["pr", "comment"]:
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="HTTP 502 Bad Gateway")
+            return subprocess.CompletedProcess(cmd, 0, stdout='{"id": 1}', stderr="")
+        with mock.patch.object(rerun_specs.subprocess, "run", side_effect=run), mock.patch.object(collect_nightly, "RETRY_SLEEP", slept.append):
+            self.assertEqual(rerun_specs.gh_api("repos/o/r"), {"id": 1})
+            self.assertEqual((len(calls), slept), (2, [2]), "the read was asked once more after a short pause")
+            with self.assertRaises(RuntimeError) as ctx:
+                rerun_specs.gh("pr", "comment", "1", "--repo", "o/r", "--body", "x")
+        self.assertEqual(len(calls), 3, "a write is not repeated: it may have gone through")
+        self.assertIn("gh pr comment 1 failed: HTTP 502", str(ctx.exception))
+        self.assertFalse(rerun_specs.reads(("api", "-X", "POST", "repos/o/r/dispatches")), "an api call with a method or a field is a write")
+        self.assertFalse(rerun_specs.reads(("api", "repos/o/r/issues/1/labels", "-f", "labels=x")))
+        self.assertTrue(rerun_specs.reads(("pr", "diff", "1")) and rerun_specs.reads(("api", "--paginate", "repos/o/r/pulls")))
+
+
 class HelpersTest(unittest.TestCase):
     def test_slug(self):
         self.assertEqual(slug("managementv1: team"), "managementv1-team")
@@ -53,6 +75,14 @@ class HelpersTest(unittest.TestCase):
         from select_groups import spec_for_agent
         spec = spec_for_agent({"full_name": "Suite target", "suite": "vCluster Platform E2E Suite", "container_specs": ["Suite target"]})
         self.assertTrue(focus_regex([spec]).startswith(r"^vCluster\ Platform\ E2E\ Suite\ (?:"), focus_regex([spec]))
+
+    def test_the_focus_of_a_beforeall_failure_matches_its_spec(self):
+        import re
+        # Nightly 49426962882: the BeforeAll of the container failed, and Ginkgo reports it on the container's first It.
+        # Rerun 49442925576 printed "Will run 1 of 757 specs" with this focus: the focus was right, the spec skipped itself.
+        name = "private-nodes-real-nodes-workload-vcluster workload readiness runs a Deployment and exposes it via a Service"
+        pattern = re.compile(focus_regex([{"full_name": name, "suite": "vCluster Pro E2E Suite", "container_specs": [name]}]))
+        self.assertTrue(pattern.search("vCluster Pro E2E Suite " + name))
 
     def test_a_text_with_a_trailing_space_is_focused_as_ginkgo_sees_it(self):
         import re
@@ -235,6 +265,181 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(result["hint"], "not-needed")
 
 
+class LaneTest(unittest.TestCase):
+    REAL_NODES = dict(GROUP, label="workload", filter="workload", reruns=2, rerun_reason="history shows it failing in a row",
+                      specs=[dict(GROUP["specs"][0], labels=["Serial", "clustertype:private-nodes", "nodetype:real-nodes", "workload"])])
+
+    def test_the_lane_label_is_read_from_the_setting(self):
+        specs = self.REAL_NODES["specs"]
+        self.assertEqual(rerun_specs.lane_label(specs), "", "without the setting every group reruns, as before")
+        with mock.patch.dict(os.environ, {"FLAKE_AUTOPILOT_RERUN_SKIP_LABELS": " nodetype:real-nodes , other "}, clear=False):
+            self.assertEqual(rerun_specs.lane_label(specs), "nodetype:real-nodes")
+            self.assertEqual(rerun_specs.lane_label(GROUP["specs"]), "", "a spec without the label still reruns")
+
+    def test_a_spec_only_the_nightly_can_host_is_not_dispatched_and_says_why(self):
+        with tempfile.TemporaryDirectory() as d:
+            n, out, summary, stub = (os.path.join(d, name) for name in ("n.json", "r.json", "s.md", "gh"))
+            with open(n, "w") as f:
+                json.dump(NIGHTLY, f)
+            with open(stub, "w") as f:
+                f.write('#!/bin/sh\necho "$@" >> "$0.log"\nexit 0\n')
+            os.chmod(stub, 0o755)
+            proc = subprocess.run([sys.executable, SCRIPT, "--group-json", json.dumps(self.REAL_NODES), "--nightly", n, "--out", out, "--summary", summary],
+                                  capture_output=True, text=True,
+                                  env={**os.environ, "PATH": d + os.pathsep + os.environ["PATH"], "FLAKE_AUTOPILOT_E2E_WORKFLOW": "e2e.yaml",
+                                       "FLAKE_AUTOPILOT_RERUN_SKIP_LABELS": "nodetype:real-nodes"})
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertFalse(os.path.exists(stub + ".log"), "no dispatch: the e2e workflow would select the spec, skip it and fail on an empty run")
+            with open(out) as f:
+                result = json.load(f)
+            with open(summary) as f:
+                text = f.read()
+        self.assertEqual((result["hint"], result["runs"]), ("unavailable", []))
+        self.assertIn("not rerun: a spec carries `nodetype:real-nodes`", result["reason"])
+        self.assertIn("e2e.yaml would skip it", result["reason"])
+        self.assertIn("not rerun", text, "the job summary says why")
+
+
+class LaneReviewAcceptanceTest(unittest.TestCase):
+    LABEL = "nodetype:real-nodes"
+    SUITE = "Example Suite"
+
+    def spec(self, name, labels=(), container_specs=None):
+        return {"full_name": name, "suite": self.SUITE, "labels": list(labels),
+                "container_specs": container_specs or [name]}
+
+    def planned(self, specs, rerun_side_effect=None, runs=2, labels=None):
+        group = {"label": "workload", "filter": "workload", "reruns": runs, "specs": specs}
+        captured = []
+
+        def fake_rerun(repo, ref, dispatched, sha, marker, count, wait, **kwargs):
+            captured.append(dispatched)
+            if rerun_side_effect:
+                raise RuntimeError(rerun_side_effect)
+            states = {s["full_name"]: ["passed"] * count for s in dispatched["specs"]}
+            return {"group": dispatched["label"], "filter": dispatched["filter"], "head_sha": sha,
+                    "runs": [{"n": 1, "id": 123, "url": "https://example.test/123",
+                              "status": "completed", "conclusion": "success",
+                              "specs": {n: "passed" for n in states}, "other_failures": []}],
+                    "summary": states, "hint": "intermittent"}
+
+        with tempfile.TemporaryDirectory() as d:
+            nightly, out = os.path.join(d, "nightly.json"), os.path.join(d, "out.json")
+            with open(nightly, "w") as f:
+                json.dump(NIGHTLY, f)
+            argv = ["rerun_specs", "--group-json", json.dumps(group), "--nightly", nightly, "--out", out]
+            with mock.patch.object(sys, "argv", argv), mock.patch.object(rerun_specs, "rerun", side_effect=fake_rerun), \
+                 mock.patch.dict(os.environ, {"FLAKE_AUTOPILOT_RERUN_SKIP_LABELS": self.LABEL if labels is None else labels}):
+                rerun_specs.main()
+            with open(out) as f:
+                return json.load(f), captured
+
+    def test_eligible_specs_in_a_mixed_group(self):
+        blocked = self.spec("Lane target", [self.LABEL])
+        eligible = self.spec("Other target", container_specs=["Other setup", "Other target"])
+        result, calls = self.planned([blocked, eligible])
+        self.assertEqual(len(calls), 1)
+        focused = focus_regex(calls[0]["specs"])
+        self.assertIsNotNone(re.search(focused, self.SUITE + " Other setup"))
+        self.assertIsNotNone(re.search(focused, self.SUITE + " Other target"))
+        self.assertIsNone(re.search(focused, self.SUITE + " Lane target"))
+        self.assertEqual(result["lane_exclusions"], [{"name": "Lane target", "label": self.LABEL}])
+        self.assertEqual(result["hint"], "unavailable", "partial evidence cannot represent a complete group")
+        self.assertEqual(result["summary"]["Other target"], ["passed", "passed"])
+        self.assertEqual(result["runs"][0]["id"], 123, "partial evidence remains visible")
+
+    def test_partial_evidence_ticket_headline_is_incomplete(self):
+        from ticket_verdict import final_verdict
+        from linear_ticket import answer
+        from test_ticket_verdict import groups
+
+        excluded = self.spec("Lane target", [self.LABEL])
+        eligible = self.spec("Other target")
+        result, _ = self.planned([excluded, eligible])
+        group_data = groups(spec=None, matches=[excluded["full_name"], eligible["full_name"]])
+        group_data["selected"][0]["specs"] = [excluded, eligible]
+        verdict = final_verdict(group_data, result)
+        body, _ = answer(verdict, "", "", "o/r")
+        self.assertIn("**The rerun evidence is incomplete, so I could not tell whether the test still fails.**", body)
+
+    def test_all_specs_require_the_nightly_lane(self):
+        result, calls = self.planned([self.spec("Lane target", [self.LABEL])])
+        self.assertEqual(calls, [])
+        self.assertEqual((result["hint"], result["runs"], result["reason_code"]), ("unavailable", [], "lane_excluded"))
+        self.assertEqual(result["lane_exclusions"], [{"name": "Lane target", "label": self.LABEL}])
+        self.assertIn(self.LABEL, result["reason"])
+
+    def test_mixed_specs_share_an_ordered_container(self):
+        shared = ["Ordered lane target", "Ordered eligible target"]
+        blocked = self.spec(shared[0], [self.LABEL], shared)
+        eligible = self.spec(shared[1], container_specs=shared)
+        result, calls = self.planned([blocked, eligible])
+        self.assertEqual(calls, [], "selecting the eligible target would also select the excluded predecessor")
+        self.assertEqual(result["hint"], "unavailable")
+        self.assertIn("Ordered", json.dumps(result))
+
+    def test_equal_spec_names_in_distinct_named_suites_do_not_overlap(self):
+        excluded = self.spec("Ordered target", [self.LABEL])
+        eligible = self.spec("Ordered target")
+        eligible["suite"] = "Other Suite"
+        result, calls = self.planned([excluded, eligible])
+        self.assertEqual(len(calls), 1)
+        focused = focus_regex(calls[0]["specs"])
+        self.assertIsNotNone(re.search(focused, "Other Suite Ordered target"))
+        self.assertIsNone(re.search(focused, self.SUITE + " Ordered target"))
+        self.assertEqual(result["hint"], "unavailable")
+
+    def test_missing_suite_cannot_prove_shared_names_are_safe(self):
+        for missing in ("excluded", "eligible"):
+            excluded = self.spec("Ordered target", [self.LABEL])
+            eligible = self.spec("Ordered target")
+            eligible["suite"] = "Other Suite"
+            (excluded if missing == "excluded" else eligible).pop("suite")
+            result, calls = self.planned([excluded, eligible])
+            self.assertEqual(calls, [], f"unknown {missing} suite cannot rule out overlap")
+            self.assertEqual(result["hint"], "unavailable")
+
+    def test_a_dispatch_fails(self):
+        result, calls = self.planned([self.spec("Eligible")], rerun_side_effect="dispatch failed")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(result["hint"], "unavailable")
+        self.assertNotEqual(result.get("reason_code"), "lane_excluded")
+        self.assertIn("dispatch failed", result["reason"])
+
+    def test_property_mixed_independent_targets_keep_exclusions_and_eligible_focus(self):
+        for excluded_count in range(1, 4):
+            for eligible_count in range(1, 4):
+                with self.subTest(excluded=excluded_count, eligible=eligible_count):
+                    excluded = [self.spec(f"Lane {i}", [self.LABEL]) for i in range(excluded_count)]
+                    eligible = [self.spec(f"Normal {i}") for i in range(eligible_count)]
+                    result, calls = self.planned(excluded + eligible)
+                    self.assertEqual({s["full_name"] for s in calls[0]["specs"]}, {s["full_name"] for s in eligible})
+                    self.assertEqual({(e["name"], e["label"]) for e in result["lane_exclusions"]},
+                                     {(s["full_name"], self.LABEL) for s in excluded})
+                    self.assertEqual(result["hint"], "unavailable")
+
+    def test_property_excluded_and_overlapping_groups_never_dispatch_unsafe_targets(self):
+        for count in range(1, 4):
+            excluded = [self.spec(f"Lane {i}", [self.LABEL]) for i in range(count)]
+            result, calls = self.planned(excluded)
+            self.assertEqual(calls, [])
+            self.assertEqual(len(result["lane_exclusions"]), count)
+            for i in range(count):
+                names = [f"Lane {i}", f"Dependent {i}"]
+                shared = [self.spec(names[0], [self.LABEL], names), self.spec(names[1], container_specs=names)]
+                result, calls = self.planned(shared)
+                self.assertEqual(calls, [])
+                self.assertEqual(result["hint"], "unavailable")
+
+    def test_no_rerun_and_no_setting_keep_existing_behavior(self):
+        spec = self.spec("Lane target", [self.LABEL])
+        no_plan, calls = self.planned([spec], runs=0)
+        self.assertEqual((no_plan["hint"], calls), ("not-needed", []))
+        normal, calls = self.planned([spec], labels="")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(normal["hint"], "intermittent")
+
+
 class FailureTest(unittest.TestCase):
     def test_a_refused_dispatch_degrades_to_unavailable_and_exits_zero(self):
         group = dict(GROUP, reruns=1, rerun_reason="no evidence yet")
@@ -359,6 +564,30 @@ class RerunFlowTest(unittest.TestCase):
                 text = f.read()
         self.assertIn("- Note: the target was skipped", text)
         self.assertIn("other failures in the container: 1", text)
+
+    def test_a_spec_that_skips_itself_at_run_time_is_noted_with_its_reason(self):
+        message = "real-nodes leg needs EC2 infra (EC2_* env from a cloud lane); skipping outside that lane"
+
+        def report(repo, run_id):
+            return [{"SuiteSucceeded": True, "SpecialSuiteFailureReasons": [], "SpecReports": [
+                {"LeafNodeType": "It", "ContainerHierarchyTexts": ["Deletion", "Prevention"],
+                 "LeafNodeText": "allows deletion after removing prevention", "State": "skipped", "LeafNodeLocation": {},
+                 "Failure": {"Message": message, "FailureNodeType": "BeforeAll"}}]}]
+
+        two = {"workflow_runs": [listed(11, "flake-autopilot-99-feature-deletion-r1", conclusion="failure"),
+                                 listed(12, "flake-autopilot-99-feature-deletion-r2", conclusion="failure")]}
+        with mock.patch.object(rerun_specs, "gh", lambda *a: ""), \
+             mock.patch.object(rerun_specs, "gh_api", lambda p: two), \
+             mock.patch.object(rerun_specs, "download_report", report), \
+             mock.patch.object(rerun_specs.time, "sleep", lambda s: None):
+            result = rerun("loft-sh/loft-enterprise", "main", GROUP, "abc123", 99, runs=2, wait_minutes=1)
+        name = GROUP["specs"][0]["full_name"]
+        self.assertEqual(result["summary"][name], ["skipped", "skipped"])
+        self.assertEqual(result["hint"], "unavailable", "a skipped spec is no evidence either way")
+        self.assertEqual(result["runs"][0]["skip_reasons"], {name: message})
+        self.assertIn("skipped themselves at run time", result["note"])
+        self.assertTrue(result["note"].endswith(message), "the reason is named once, not per run")
+        self.assertNotIn("matched no spec", result["note"], "the focus did match: Ginkgo selected the spec")
 
     def test_a_lost_report_download_is_no_report_for_that_run_only(self):
         def download(repo, run_id):

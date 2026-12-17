@@ -230,7 +230,7 @@ get_summary_line() {
 
   local summary
   summary="$(get_summary)"
-  [[ "$summary" == *"📊 Executed:"* ]]
+  [[ "$summary" == *"📊 Selected:"* ]]
   [[ "$summary" == *"✅ All tests passed!"* ]]
   [[ "$summary" == *"⏱️ Duration:"* ]]
 }
@@ -241,7 +241,7 @@ get_summary_line() {
 
   local summary
   summary="$(get_summary)"
-  [[ "$summary" == *"📊 Executed:"* ]]
+  [[ "$summary" == *"📊 Selected:"* ]]
   [[ "$summary" == *"❌ Failed:"* ]]
   [[ "$summary" == *"✅ Passed:"* ]]
   [[ "$summary" == *"⏭️ Skipped:"* ]]
@@ -278,7 +278,7 @@ get_summary_line() {
 
   local summary
   summary="$(get_summary)"
-  [[ "$summary" == *"Executed: 3/3 tests"* ]]
+  [[ "$summary" == *"Selected: 3/3 tests"* ]]
   [[ "$summary" == *"All tests passed! (3/3)"* ]]
   [[ "$summary" != *"(9/3)"* ]]
 }
@@ -376,4 +376,96 @@ many_failures() {
   summary="$(get_summary)"
   [ "$(grep -c '^❌ \[FAILED\]' <<< "$summary")" -eq 8 ]
   [[ "$summary" != *"more failed test"* ]]
+}
+
+# --- Selected specs that skipped themselves at run time ---
+
+# self_skipped [split] - a report whose only selected spec skips itself in its BeforeAll,
+# as the vcluster-pro real-nodes leg does without EC2 hosts (rerun 49442925576). With an
+# argument, the first suite selects nothing and a second suite holds the spec.
+self_skipped() {
+  jq -n --arg split "${1:-}" '
+    {State: "skipped", LeafNodeType: "It", LeafNodeText: "runs a Deployment and exposes it via a Service",
+     ContainerHierarchyTexts: ["private-nodes-real-nodes-workload-vcluster", "workload readiness"],
+     LeafNodeLocation: {FileName: "workload.go", LineNumber: 29},
+     Failure: {Message: "real-nodes leg needs EC2 infra (EC2_* env from a cloud lane); skipping outside that lane\nsecond line", FailureNodeType: "BeforeAll"}} as $target
+    | {State: "skipped", LeafNodeType: "It", LeafNodeText: "filtered out", LeafNodeLocation: {FileName: "other.go", LineNumber: 1}} as $filtered
+    | {State: "passed", LeafNodeType: "SynchronizedBeforeSuite", LeafNodeText: "", LeafNodeLocation: {FileName: "suite_test.go", LineNumber: 1}} as $setup
+    | if $split == "" then
+        [{PreRunStats: {TotalSpecs: 757, SpecsThatWillRun: 1}, RunTime: 0, SpecReports: [$setup, $filtered, $target]}]
+      else
+        [{PreRunStats: {TotalSpecs: 5, SpecsThatWillRun: 0}, RunTime: 0, SpecReports: [$filtered]},
+         {PreRunStats: {TotalSpecs: 757, SpecsThatWillRun: 1}, RunTime: 0, SpecReports: [$setup, $target]}]
+      end' > "$MOCK_DIR/report.json"
+}
+
+@test "selected specs that all skipped themselves are not reported as all passed" {
+  self_skipped
+  REPORT_FILE="$MOCK_DIR/report.json" run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+
+  local summary
+  summary="$(get_summary)"
+  [[ "$summary" == *"Nothing ran: the 1 selected spec skipped at run time"* ]]
+  [[ "$summary" == *"Reason: real-nodes leg needs EC2 infra (EC2_* env from a cloud lane); skipping outside that lane"* ]]
+  [[ "$summary" != *"second line"* ]]
+  [[ "$summary" != *"All tests passed"* ]]
+}
+
+@test "selection spans suites" {
+  self_skipped split
+  REPORT_FILE="$MOCK_DIR/report.json" FOCUS_ACTIVE=true run bash "$SCRIPT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"The focus selected 1 spec and every one skipped itself at run time"* ]]
+  [[ "$(get_summary)" == *"Selected: 1/762 tests"* ]]
+  [[ "$(get_summary)" == *"Nothing ran: the 1 selected spec skipped at run time"* ]]
+  [[ "$output" != *"matched no specs"* ]]
+}
+
+@test "selection and total counts add across suites for varied reports" {
+  local first second selected summary
+  for first in 0 2 7; do
+    for second in 1 4; do
+      for selected in 1 "$second"; do
+        jq -n --argjson a "$first" --argjson b "$second" --argjson n "$selected" '
+          [{PreRunStats: {TotalSpecs: $a, SpecsThatWillRun: 0}, SpecReports: null},
+           {PreRunStats: {TotalSpecs: $b, SpecsThatWillRun: $n},
+            SpecReports: [range(0; $n) | {State: "passed", LeafNodeType: "It"}]}]
+        ' > "$MOCK_DIR/report.json"
+        : > "$GITHUB_OUTPUT"
+        REPORT_FILE="$MOCK_DIR/report.json" run bash "$SCRIPT"
+        [ "$status" -eq 0 ]
+        summary="$(get_summary)"
+        [[ "$summary" == *"Selected: $selected/$((first + second)) tests"* ]]
+        [[ "$summary" == *"All tests passed! ($selected/$selected)"* ]]
+      done
+    done
+  done
+}
+
+@test "summary script can be invoked directly" {
+  REPORT_FILE="$MOCK_DIR/nonexistent.json" run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$(get_summary_line)" == "No detailed failure summary available" ]]
+}
+
+@test "a skip without a message names no reason" {
+  self_skipped
+  jq '(.[0].SpecReports[2].Failure) = null' "$MOCK_DIR/report.json" > "$MOCK_DIR/no-reason.json"
+  REPORT_FILE="$MOCK_DIR/no-reason.json" FOCUS_ACTIVE=true run bash "$SCRIPT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"::error::The focus selected 1 spec and every one skipped itself at run time"* ]]
+  [[ "$output" != *"at run time:"* ]]
+
+  local summary
+  summary="$(get_summary)"
+  [[ "$summary" == *"Nothing ran: the 1 selected spec skipped at run time"* ]]
+  [[ "$summary" != *"Reason:"* ]]
+}
+
+@test "a run with passed and skipped specs keeps the passed headline" {
+  REPORT_FILE="$FIXTURES/with-pending.json" run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$(get_summary)" != *"Nothing ran"* ]]
+  [[ "$(get_summary)" == *"All tests passed!"* ]]
 }

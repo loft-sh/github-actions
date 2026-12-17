@@ -265,6 +265,26 @@ class ParseReportTest(unittest.TestCase):
         self.assertEqual(got["special_failure_reasons"], ["setup failed"])
 
 
+class RetryTest(unittest.TestCase):
+    def test_a_brief_server_error_is_retried_twice_and_any_other_error_raises_at_once(self):
+        """A 502 or a timeout from gh is retried with a short pause; a 404 is the answer and raises at once."""
+        import subprocess as sp
+        transient = [sp.CalledProcessError(1, "gh", stderr=b"HTTP 502 Bad Gateway"), sp.CalledProcessError(1, "gh", stderr=b"request timed out"),
+                     sp.CompletedProcess(["gh"], 0, stdout=b'{"id": 1}')]
+        slept = []
+        with mock.patch.object(collect_nightly.subprocess, "run", side_effect=transient) as run, mock.patch.object(collect_nightly, "RETRY_SLEEP", slept.append):
+            self.assertEqual(collect_nightly.gh_api("repos/o/r"), {"id": 1})
+        self.assertEqual((run.call_count, slept), (3, [2, 4]))
+        with mock.patch.object(collect_nightly.subprocess, "run", side_effect=sp.CalledProcessError(1, "gh", stderr=b"HTTP 404: Not Found")) as run, \
+                mock.patch.object(collect_nightly, "RETRY_SLEEP", slept.append), self.assertRaises(sp.CalledProcessError):
+            collect_nightly.gh_api("repos/o/r")
+        self.assertEqual(run.call_count, 1, "a 404 is the answer, not a hiccup")
+        with mock.patch.object(collect_nightly.subprocess, "run", side_effect=sp.CalledProcessError(1, "gh", stderr=b"HTTP 503")) as run, \
+                mock.patch.object(collect_nightly, "RETRY_SLEEP", slept.append), self.assertRaises(sp.CalledProcessError):
+            collect_nightly.gh_api("repos/o/r")
+        self.assertEqual(run.call_count, 3, "three failures in a row give up")
+
+
 class NeighboursTest(unittest.TestCase):
     def test_ginkgo_nanosecond_times_parse(self):
         self.assertEqual(parse_time("2026-10-22T01:41:39.484123456Z").microsecond, 484123)

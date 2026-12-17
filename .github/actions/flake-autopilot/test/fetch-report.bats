@@ -241,7 +241,7 @@ release_run() {
   : > "$GH_CALLS"
   RUN_ID="" REF='main&event=x' run bash "$SCRIPT"
   [ "$status" -eq 1 ]
-  [[ "$output" == *"::error::REF must be a release branch or a version tag"* ]]
+  [[ "$output" == *"::error::REF must be a release branch in the form release-X.Y or a version tag"* ]]
   [ ! -s "$GH_CALLS" ]
   RUN_ID="" REF="" run bash "$SCRIPT"
   [ "$status" -eq 1 ]
@@ -284,3 +284,52 @@ release_run() {
   [ "$status" -ne 0 ]
   [[ "$output" == *"not 'vCluster Pro E2E Nightly (e2e)'"* ]]
 }
+
+@test "a vcluster-pro release line is named vX.Y: its branch and its tags are read with that format" {
+  export ALLOW_DISPATCHED=true FLAKE_AUTOPILOT_RELEASE_BRANCH_FORMAT=vX.Y FLAKE_AUTOPILOT_RELEASE_BRANCHES=v0.38
+  for ref in v0.38.1-rc.1 v0.38.0 v0.38; do
+    : > "$GITHUB_OUTPUT"
+    RUN_JSON="$(release_run "$ref")"
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(get_output ref-name)" = "$ref" ]
+    [ "$(get_output release-branch)" = "v0.38" ]
+  done
+  grep -q "api repos/loft-sh/loft-enterprise/compare/38921f0e28abcdef...v0.38" "$GH_CALLS"
+  RUN_JSON="$(release_run v5.0.0-rc.7)"
+  run bash "$SCRIPT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"the flake autopilot reads release runs only for: v0.38"* ]]
+  RUN_JSON="$(release_run release-5.0)"
+  run bash "$SCRIPT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"ran on 'release-5.0', not 'main'"* ]]
+}
+
+@test "a ref that fits neither the release branch format nor a version tag is refused by name" {
+  export FLAKE_AUTOPILOT_RELEASE_BRANCH_FORMAT=vX.Y
+  RUN_ID="" REF=release-5.0 run bash "$SCRIPT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"::error::REF must be a release branch in the form vX.Y or a version tag such as v5.0.0-rc.7, got 'release-5.0'"* ]]
+}
+
+@test "the release branch format is matched literally outside X and Y, regex characters included" {
+  export ALLOW_DISPATCHED=true FLAKE_AUTOPILOT_RELEASE_BRANCH_FORMAT='release(X.Y)' FLAKE_AUTOPILOT_RELEASE_BRANCHES='release(0.38)'
+  for ref in 'release(0.38)' v0.38.1-rc.1; do
+    : > "$GITHUB_OUTPUT"
+    RUN_JSON="$(release_run "$ref")"
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(get_output release-branch)" = "release(0.38)" ]
+  done
+  RUN_JSON="$(release_run 'releaseX0.38Y')"
+  run bash "$SCRIPT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"ran on 'releaseX0.38Y', not 'main'"* ]]
+  RUN_JSON="$(release_run 'release(0.38)')"
+  RUNS_JSON='{"workflow_runs":[{"id":39697400024,"conclusion":"failure"}]}'
+  RUN_ID="" REF='release(0.38)' run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  grep -q "runs?branch=release%280.38%29&status=completed" "$GH_CALLS"
+}
+

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Refresh the GitHub MCP bearer without creating an agent session."""
 import os
+import re
 import sys
 
 from github_app import GitHubCredential, PairingError
@@ -28,11 +29,18 @@ def main():
         # SDK and API errors can contain credentials. Never print their details.
         stage = credential.stage if credential is not None else "initialization"
         root = error
-        while root.__context__ is not None:
+        seen = set()
+        while root.__context__ is not None and id(root) not in seen:
+            seen.add(id(root))
             root = root.__context__
+        name = type(root).__name__
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            name = "Exception"
         status = getattr(root, "status_code", None)
-        detail = f" status={status}" if type(status) is int else ""
-        print(f"::error::GitHub MCP credential refresh failed at {stage}: {type(root).__name__}{detail}", file=sys.stderr)
+        if type(status) is not int:
+            status = getattr(root, "code", None)
+        detail = f" status={status}" if type(status) is int and 100 <= status <= 599 else ""
+        print(f"::error::GitHub MCP credential refresh failed at {stage}: {name}{detail}", file=sys.stderr)
         return 1
     print("GitHub MCP credential refreshed")
     return 0

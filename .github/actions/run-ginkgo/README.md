@@ -68,6 +68,9 @@ regular expression is significant.
 
 An invalid expression is rejected when Ginkgo starts. If a valid expression
 matches no specs, the action fails instead of reporting a green zero-spec run.
+If it selects specs that all skip themselves at run time, such as a `BeforeAll`
+that finds the run lacks what they need, the same rule applies, and the error
+names the skip message instead of saying the focus matched nothing.
 Reports from focused runs carry `focused_rerun=true` metadata so downstream
 full-suite statistics can exclude them; the existing metadata key is retained
 for compatibility even when the focus was requested directly.

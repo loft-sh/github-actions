@@ -56,6 +56,11 @@ on:
         required: false
         default: ""
         type: string
+      rerun-skip-labels:
+        description: "Comma-separated labels of specs only the nightly can run, such as `nodetype:real-nodes`: their groups get no rerun through the e2e workflow, and the report says why"
+        required: false
+        default: ""
+        type: string
       lint:
         description: "Path of the flake lint script in the repository"
         required: false
@@ -65,6 +70,11 @@ on:
         description: "Comma-separated directories a flake fix may change, each a prefix of a file path, for example e2e/,staging/github.com/loft-sh/vcluster/e2e/"
         required: false
         default: "e2e/"
+        type: string
+      release-branch-format:
+        description: "How the repository names a release branch, with X and Y for the version: release-X.Y, or vX.Y in vcluster-pro"
+        required: false
+        default: "release-X.Y"
         type: string
       path-map:
         description: "Comma-separated from=to prefix pairs that turn a path the report prints into the path the tree has, for example vendor/github.com/loft-sh/vcluster/=staging/github.com/loft-sh/vcluster/"
@@ -139,9 +149,11 @@ env:
   FLAKE_AUTOPILOT_E2E_OPTIONAL_INPUTS: ${{ inputs.e2e-optional-inputs }}
   FLAKE_AUTOPILOT_IGNORED_LABELS: ${{ inputs.ignored-labels }}
   FLAKE_AUTOPILOT_IGNORED_LABEL_PREFIXES: ${{ inputs.ignored-label-prefixes }}
+  FLAKE_AUTOPILOT_RERUN_SKIP_LABELS: ${{ inputs.rerun-skip-labels }}
   FLAKE_AUTOPILOT_LINT: ${{ inputs.lint }}
   FLAKE_AUTOPILOT_TEST_ROOTS: ${{ inputs.test-roots }}
   FLAKE_AUTOPILOT_PATH_MAP: ${{ inputs.path-map }}
+  FLAKE_AUTOPILOT_RELEASE_BRANCH_FORMAT: ${{ inputs.release-branch-format }}
 
 concurrency:
   group: flake-autopilot-verify-${{ inputs.pr-number }}

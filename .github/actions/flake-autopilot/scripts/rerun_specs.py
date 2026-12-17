@@ -10,7 +10,7 @@ import sys
 import time
 from datetime import datetime, timezone
 
-from collect_nightly import DOWNLOAD_ERRORS, FAIL_STATES, download_report, parse_report, setting
+from collect_nightly import DOWNLOAD_ERRORS, FAIL_STATES, download_report, parse_report, retried, setting
 
 WORKFLOW = "e2e-ginkgo.yaml"
 OPTIONAL_INPUTS = "ginkgo-repeat,use-license-server,arch,compose-with-pr,run-label"  # what loft-enterprise's e2e workflow takes beyond the inputs every repository's has
@@ -20,6 +20,56 @@ NO_RUN_LABEL = "the e2e workflow has no run-label input, so its dispatched runs 
 def e2e_workflow():
     """The e2e workflow file the reruns and the verification dispatch."""
     return setting("E2E_WORKFLOW", WORKFLOW)
+
+
+def lane_labels():
+    """Labels of specs that only the nightly can host, comma-separated in `FLAKE_AUTOPILOT_RERUN_SKIP_LABELS`: in vcluster-pro
+    `nodetype:real-nodes`, whose BeforeAll skips without the EC2 hosts only the nightly provisions. A rerun of such a
+    spec through the e2e workflow selects it, skips it and runs nothing, so it is not dispatched."""
+    return {s.strip() for s in setting("RERUN_SKIP_LABELS", "").split(",") if s.strip()}
+
+
+def lane_label(specs):
+    """The first lane-only label a spec of the group carries, "" when none does."""
+    wanted = lane_labels()
+    return next((lab for s in specs for lab in sorted(s.get("labels") or []) if lab in wanted), "")
+
+
+def partition_lane_specs(specs, labels):
+    """Return safe targets and exclusions without splitting an ordered container."""
+    excluded = []
+    candidates = []
+    for spec in specs:
+        matched = sorted(set(spec.get("labels") or []) & labels)
+        if matched:
+            excluded.append({"name": spec["full_name"], "label": matched[0]})
+        else:
+            candidates.append(spec)
+    blocked = {(spec.get("suite") or "", spec["full_name"])
+               for spec in specs if set(spec.get("labels") or []) & labels}
+    safe = []
+    for spec in candidates:
+        names = spec.get("container_specs") or [spec["full_name"]]
+        candidate_suite = spec.get("suite") or ""
+        overlap = sorted(name for suite, name in blocked
+                         if (not suite or not candidate_suite or suite == candidate_suite) and name in names)
+        if overlap:
+            excluded.append({"name": spec["full_name"], "label": "",
+                             "blocked_by": overlap})
+        else:
+            safe.append(spec)
+    return safe, excluded
+
+
+def exclusions_reason(excluded):
+    parts = []
+    for item in excluded:
+        if item["label"]:
+            parts.append(f"a spec carries `{item['label']}`: `{item['name']}`, so {e2e_workflow()} would skip it")
+        else:
+            names = ", ".join(f"`{name}`" for name in item["blocked_by"])
+            parts.append(f"`{item['name']}` shares an ordered container with {names}")
+    return "not rerun: " + "; ".join(parts) + "; the rerun workflow cannot host the lane"
 
 
 def optional_inputs():
@@ -32,11 +82,28 @@ REPEAT_WAIT_MINUTES = 30
 ARCHES = ("arm64", "amd64")
 
 
+READ_COMMANDS = {("pr", "diff"), ("pr", "view"), ("pr", "checks"), ("run", "view"), ("run", "list"), ("run", "download")}
+WRITE_FLAGS = ("-X", "--method", "-f", "--raw-field", "-F", "--field", "--input")
+
+
+def reads(args):
+    """True for a `gh` call that only reads, a plain `gh api` GET or a view, diff, list or download: repeating one of
+    these after a brief error repeats nothing, where a repeated comment, label or dispatch could go through twice."""
+    if tuple(args[:1]) == ("api",):
+        return not any(a in WRITE_FLAGS or a.startswith(("-X", "--method=")) for a in args)
+    return tuple(args[:2]) in READ_COMMANDS
+
+
 def gh(*args):
-    out = subprocess.run(["gh", *args], capture_output=True, text=True)
-    if out.returncode != 0:
-        raise RuntimeError(f"gh {' '.join(args[:3])} failed: {out.stderr.strip()[:500]}")
-    return out.stdout
+    def run():
+        out = subprocess.run(["gh", *args], capture_output=True, text=True)
+        if out.returncode != 0:
+            raise subprocess.CalledProcessError(out.returncode, ["gh", *args], out.stdout, out.stderr)
+        return out
+    try:
+        return (retried(run) if reads(args) else run()).stdout
+    except subprocess.CalledProcessError as e:
+        raise RuntimeError(f"gh {' '.join(args[:3])} failed: {(e.stderr or '').strip()[:500]}") from None
 
 
 def gh_api(path):
@@ -140,23 +207,26 @@ def wait_runs(repo, run_ids, since_iso, deadline):
 
 
 def states_for(repo, run, specs):
-    """State of each of the group's specs in that run's report (or `no-report`), and the other specs of
-    their containers that failed: an Ordered predecessor failing skips the target."""
+    """State of each of the group's specs in that run's report (or `no-report`), the other specs of their containers
+    that failed (an Ordered predecessor failing skips the target), and the message of each spec that skipped itself,
+    such as a BeforeAll that finds the run lacks what the spec needs."""
     if run.get("status") != "completed":
-        return {s["full_name"]: "not-run" for s in specs}, []
+        return {s["full_name"]: "not-run" for s in specs}, [], {}
     try:
         report = download_report(repo, run["id"])
     except DOWNLOAD_ERRORS as e:  # this run reads as no-report; the other runs keep their result
         print(f"::warning::report of rerun {run['id']} could not be downloaded: {e}", file=sys.stderr)
         report = None
     if not report:
-        return {s["full_name"]: "no-report" for s in specs}, []
+        return {s["full_name"]: "no-report" for s in specs}, [], {}
     parsed = parse_report(report)["specs"]
     states = {s["full_name"]: parsed.get(s["full_name"], {}).get("state", "absent") for s in specs}
+    skips = {name: parsed[name]["failure_message"].strip() for name, st in states.items()
+             if st == "skipped" and (parsed[name].get("failure_message") or "").strip()}
     containers = {" ".join(s.get("containers") or []) for s in specs} - {""}
     others = sorted(name for name, sp in parsed.items() if sp["state"] in FAIL_STATES and name not in states
                     and any(name.startswith(c + " ") for c in containers))
-    return states, others
+    return states, others, skips
 
 
 def hint(summary):
@@ -197,10 +267,10 @@ def rerun(repo, ref, group, head_sha, marker_id, runs, wait_minutes, now=None, a
             out_runs.append({"n": n, "id": None, "url": "", "status": "not-found", "conclusion": None,
                              "specs": {s["full_name"]: "not-run" for s in group["specs"]}, "other_failures": []})
             continue
-        states, others = states_for(repo, run, group["specs"])
+        states, others, skips = states_for(repo, run, group["specs"])
         out_runs.append({"n": n, "id": run["id"], "url": run.get("html_url", ""),
                          "status": run.get("status"), "conclusion": run.get("conclusion"), "specs": states,
-                         "other_failures": others})
+                         "other_failures": others, **({"skip_reasons": skips} if skips else {})})
         for name, st in states.items():
             summary[name].append(st)
     result = {"group": group["label"], "filter": group["filter"], "head_sha": head_sha, "arch": arch,
@@ -209,6 +279,10 @@ def rerun(repo, ref, group, head_sha, marker_id, runs, wait_minutes, now=None, a
     if skipped_after:
         result["note"] = "the target was skipped after another spec of its container failed: " + ", ".join(skipped_after)
     read = [st for per_spec in summary.values() for st in per_spec if st not in ("not-run", "no-report")]
+    reasons = sorted({m for r in out_runs for m in (r.get("skip_reasons") or {}).values()})
+    if read and all(st == "skipped" for st in read) and reasons and not skipped_after:
+        result["note"] = ("the focus selected the specs and they skipped themselves at run time, so the reruns say nothing "
+                          "about the failure: " + "; ".join(reasons)[:500])
     if read and all(st == "absent" for st in read):
         result["note"] = "the focus matched no spec of the group in the rerun reports; check the focus against the suite text"
     return result
@@ -244,18 +318,28 @@ def main():
         nightly = json.load(f)
     latest = nightly["latest_run"]
     runs = group.get("reruns", args.runs)
+    safe, excluded = partition_lane_specs(group["specs"], lane_labels()) if runs else (group["specs"], [])
     if runs == 0:
         result = {"group": group["label"], "filter": group["filter"], "head_sha": latest["head_sha"],
                   "runs": [], "summary": {}, "hint": "not-needed",
                   "reason": group.get("rerun_reason", "history already decides")}
+    elif excluded and not safe:
+        result = {"group": group["label"], "filter": group["filter"], "head_sha": latest["head_sha"],
+                  "runs": [], "summary": {}, "hint": "unavailable",
+                  "reason": exclusions_reason(excluded), "reason_code": "lane_excluded", "lane_exclusions": excluded}
     else:
         try:
-            result = rerun(args.repo, args.ref, group, latest["head_sha"], nightly.get("rerun_marker") or latest["run_id"], runs, wait_for(group, args.wait_min), arch=arch_of(latest.get("jobs")), platform_image=latest.get("platform_image") or "")
+            safe_group = {**group, "specs": safe}
+            result = rerun(args.repo, args.ref, safe_group, latest["head_sha"], nightly.get("rerun_marker") or latest["run_id"], runs, wait_for(group, args.wait_min), arch=arch_of(latest.get("jobs")), platform_image=latest.get("platform_image") or "")
             result["reason"] = group.get("rerun_reason", "")
         except Exception as e:  # noqa: BLE001 - a failed rerun must not stop the agent
             print(f"::warning::reruns for {group['label']} failed: {e}", file=sys.stderr)
             result = {"group": group["label"], "filter": group["filter"], "head_sha": latest["head_sha"],
                       "runs": [], "summary": {}, "hint": "unavailable", "reason": f"rerun failed: {str(e)[:300]}"}
+        if excluded:
+            result["lane_exclusions"] = excluded
+            result["reason"] = "; ".join(filter(None, [result["reason"], exclusions_reason(excluded)]))
+            result["hint"] = "unavailable"  # Eligible results cannot decide the whole group.
     with open(args.out, "w") as f:
         json.dump(result, f, indent=2)
     if args.summary:

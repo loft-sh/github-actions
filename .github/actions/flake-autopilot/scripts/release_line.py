@@ -2,6 +2,7 @@
 """What a release line has of a fix made on main, for a nightly run a person handed in from a release branch or one
 of its tags: in the commit the run tested, on the branch only after it, in an open backport, or not backported."""
 
+import os
 import re
 import subprocess
 import sys
@@ -17,7 +18,12 @@ def is_ancestor(repo, older, newer, api=gh_api):
 
 
 BY_HAND = re.compile(r"^(?:bp|backport)", re.I)
-RELEASE_PART = re.compile(r"release-\d")
+
+
+def release_part():
+    """The release branch naming as it appears inside a branch name: `release-5.0` on loft-enterprise, `v0.38` on vcluster-pro."""
+    form = os.environ.get("FLAKE_AUTOPILOT_RELEASE_BRANCH_FORMAT") or "release-X.Y"
+    return re.compile(re.escape(form).replace("X", r"\d+").replace("Y", r"\d+"))
 
 
 def backports_of(prs, number):
@@ -28,7 +34,7 @@ def backports_of(prs, number):
     named = re.compile(rf"(?<![0-9A-Za-z])pr-{number}(?![0-9])")
     hand_title, hand_branch = re.compile(rf"\bback-?port.*#{number}(?![0-9])", re.I), re.compile(rf"(?<![0-9A-Za-z]){number}(?![0-9A-Za-z])")
     return [p for p in prs if named.search(p["branch"]) or f"(#{number})" in p["title"] or hand_title.search(p["title"])
-            or (BY_HAND.match(p["branch"]) and not RELEASE_PART.search(p["branch"]) and hand_branch.search(p["branch"]))]
+            or (BY_HAND.match(p["branch"]) and not release_part().search(p["branch"]) and hand_branch.search(p["branch"]))]
 
 
 class ReleaseLine:

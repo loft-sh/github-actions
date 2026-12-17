@@ -67,6 +67,11 @@ on:
         required: false
         default: ""
         type: string
+      rerun-skip-labels:
+        description: "Comma-separated labels of specs only the nightly can run, such as `nodetype:real-nodes`: their groups get no rerun through the e2e workflow, and the report says why"
+        required: false
+        default: ""
+        type: string
       lint:
         description: "Path of the flake lint script in the repository"
         required: false
@@ -86,6 +91,11 @@ on:
         description: "Comma-separated release branches whose nightlies can be triaged"
         required: false
         default: ""
+        type: string
+      release-branch-format:
+        description: "How the repository names a release branch, with X and Y for the version: release-X.Y, or vX.Y in vcluster-pro"
+        required: false
+        default: "release-X.Y"
         type: string
       slack-channel:
         description: "Slack channel the nightly's alert lands in; the report is a reply in that thread"
@@ -155,9 +165,11 @@ env:
   FLAKE_AUTOPILOT_E2E_OPTIONAL_INPUTS: ${{ inputs.e2e-optional-inputs }}
   FLAKE_AUTOPILOT_IGNORED_LABELS: ${{ inputs.ignored-labels }}
   FLAKE_AUTOPILOT_IGNORED_LABEL_PREFIXES: ${{ inputs.ignored-label-prefixes }}
+  FLAKE_AUTOPILOT_RERUN_SKIP_LABELS: ${{ inputs.rerun-skip-labels }}
   FLAKE_AUTOPILOT_LINT: ${{ inputs.lint }}
   FLAKE_AUTOPILOT_TEST_ROOTS: ${{ inputs.test-roots }}
   FLAKE_AUTOPILOT_PATH_MAP: ${{ inputs.path-map }}
+  FLAKE_AUTOPILOT_RELEASE_BRANCH_FORMAT: ${{ inputs.release-branch-format }}
 
 concurrency:
   group: flake-autopilot-${{ inputs.issue-id || inputs.run-id || inputs.ref || github.event.workflow_run.id }}
@@ -291,6 +303,15 @@ jobs:
           WORK_DIR: ${{ runner.temp }}/flake-autopilot
         run: python3 "$AUTOPILOT/scripts/ticket_spec.py" --repo "$GITHUB_REPOSITORY" --issue-id "$ISSUE_ID" --requester "$REQUESTER" --runs 30 --out "$WORK_DIR/ticket.json" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
 
+      - name: Keep the ticket for the answer, whatever happens next in this job
+        if: steps.ticket.outputs.ticket-found == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: flake-autopilot-ticket
+          path: ${{ runner.temp }}/flake-autopilot/ticket.json
+          retention-days: 14
+          overwrite: true
+
       - name: Build the question for the fixer when the ticket fits several specs
         if: steps.ticket.outputs.spec-status == 'many'
         id: pick-input
@@ -387,7 +408,7 @@ jobs:
           python3 "$AUTOPILOT/scripts/linear_ticket.py" --start "$WORK_DIR/ticket.json" --out "$WORK_DIR/started.json" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY" "${args[@]}"
 
       - name: Keep the ticket, its verdict and its group
-        if: steps.ticket.outputs.ticket-found == 'true'
+        if: ${{ !cancelled() && steps.ticket.outputs.ticket-found == 'true' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: flake-autopilot-input
@@ -622,7 +643,7 @@ jobs:
   ticket-answer:
     name: Answer on the ticket
     needs: [select, ticket-verdict, fix]
-    if: ${{ !cancelled() && needs.ticket-verdict.result == 'success' }}
+    if: ${{ !cancelled() && needs.select.outputs.ticket-found == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -637,6 +658,7 @@ jobs:
 
       - name: Fetch the verdict, the group and the fixer's answers
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
         with:
           name: flake-autopilot-input
           path: ${{ runner.temp }}/flake-autopilot/artifacts/flake-autopilot-input
@@ -660,7 +682,9 @@ jobs:
         run: |
           args=()
           if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
-          python3 "$AUTOPILOT/scripts/linear_ticket.py" --repo "$GITHUB_REPOSITORY" --verdict "$ARTIFACTS/flake-autopilot-verdict/verdict.json" --groups "$ARTIFACTS/flake-autopilot-input/groups.json" --answers-dir "$ARTIFACTS" --ticket "$ARTIFACTS/flake-autopilot-input/ticket.json" --in-progress "$IN_PROGRESS" --run-url "$RUN_URL" --out "$ARTIFACTS/answer.json" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY" "${args[@]}"
+          ticket="$ARTIFACTS/flake-autopilot-input/ticket.json"
+          [ -f "$ticket" ] || ticket="$ARTIFACTS/flake-autopilot-ticket/ticket.json"
+          python3 "$AUTOPILOT/scripts/linear_ticket.py" --repo "$GITHUB_REPOSITORY" --verdict "$ARTIFACTS/flake-autopilot-verdict/verdict.json" --groups "$ARTIFACTS/flake-autopilot-input/groups.json" --answers-dir "$ARTIFACTS" --ticket "$ticket" --in-progress "$IN_PROGRESS" --run-url "$RUN_URL" --out "$ARTIFACTS/answer.json" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY" "${args[@]}"
 
   report:
     name: Report in the nightly's Slack thread

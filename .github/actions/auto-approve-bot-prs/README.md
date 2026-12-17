@@ -63,7 +63,75 @@ of classic branch protection and active repository/organization rulesets. Each
 required context must be present and green from its configured app. Missing,
 pending, failed, cancelled or unreadable requirements skip approval. Optional
 checks do not gate this mode. If the test-merge commit has published checks,
-those must satisfy the gate too.
+those must satisfy the gate too. A base branch with no required checks is
+refused, unless the caller sets `extra-required-checks` (below).
+
+Set `extra-required-checks` when a check that is not required on the base branch
+must still pass before approval, for example a path-filtered E2E job that cannot
+be a required check (vcluster-pro, DEVOPS-2286):
+
+```yaml
+    with:
+      trusted-authors: loft-bot
+      auto-merge: false
+      extra-required-checks: 'E2E Tests'
+```
+
+Each named check must be a GitHub Actions job of a `pull_request` workflow run
+on the PR head whose most informative attempt concluded `success`. A missing,
+pending, skipped, cancelled or failed run leaves the PR unapproved, so a head the
+check never ran on (a path-filtered workflow that did not trigger, or a release
+line whose job has another name) is left for a person. `skipped` does not count
+here, unlike for required checks, because a job skipped after a failed dependency
+never ran its tests. A commit status or another app's check run with the same
+name does not satisfy it. Extra checks gate the head only, not the test-merge
+commit. List the workflow that produces each extra check among the
+`workflow_run` triggers, so its completion wakes the handler.
+
+On a base branch with no required checks (vcluster-pro v0.35 and v0.36), setting
+`extra-required-checks` also switches the gate to every signal on the commit, as
+the `pull_request` poll did: each check run, ranked per name and app, must end
+`success`, `neutral` or `skipped`, and each commit status `success`, on top of
+the extra checks. GitHub Actions runs of the extra checks themselves are left to
+the extra-check rule, so a failed `/test-e2e` dispatch does not block. A check
+that finishes after every listed workflow is picked up by the schedule. Without
+`extra-required-checks`, such a branch is still refused.
+
+Runs from other events do not count, in either direction. A `workflow_dispatch`
+of the same workflow on the same head publishes a check with the same name: in
+vcluster-pro a `/test-e2e` command does that, runs only the filtered suite, and
+its job succeeds even when tests fail, because the command reports through its
+own check. Such a run neither satisfies the gate nor hides a failed
+`pull_request` run. The handler reads each candidate's job and workflow run from
+the job URL in the check run's `details_url`. The publisher sets that URL, and a
+custom check posted with `GITHUB_TOKEN` carries the same Actions app id, so a
+candidate counts only when the job's `check_run_url` names that check run and the
+job belongs to the linked run on the head. The caller job must therefore grant
+`actions: read` when it sets `extra-required-checks`:
+
+```yaml
+    permissions:
+      actions: read     # extra-required-checks: tell pull_request runs apart
+      contents: read
+      pull-requests: write
+      checks: read
+      statuses: read
+```
+
+Extra checks must also have tested the PR's current base, and no run on a
+retargeted PR can show that. A retarget keeps the head SHA, and neither a run's
+creation time nor its head SHA ties it to this PR and base: the same commit can
+belong to several PRs. So when extra checks are set, the handler reads the PR's
+issue events and leaves the PR for a person if its base ever changed
+(`base_ref_changed`, or `automatic_base_change_succeeded` when GitHub retargets
+after the old base was deleted). That holds whatever E2E ran afterwards: a
+`pull_request` run after a reopen, or the `workflow_dispatch` suite
+vcluster-pro's `e2e-retarget.yaml` starts for the new base, which never counts
+anyway. The issue events API needs `pull-requests: read` or `issues: read`; the
+caller's `pull-requests: write` covers it.
+
+The completion job declares no permissions of its own and runs with the caller
+job's grant. Callers that do not set `extra-required-checks` need no change.
 
 Only open, ready, same-repository PRs from the trusted authors with a `backport/`
 branch qualify. Skip labels still leave the PR for a person. The head, base,

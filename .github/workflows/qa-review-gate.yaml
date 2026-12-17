@@ -34,10 +34,22 @@ on:
         description: 'Comma-separated login:branch-prefix pairs whose PRs pass both check-runs on every head the bot itself pushed.'
         type: string
         default: 'loft-bot:backport/,vcluster-qa-bot[bot]:flake-fixer/'
+      backport-pass:
+        description: 'true: a head a person pushed to a backport/ PR of bot-prs passes qa-review (not the bot pass, so auto-approve skips it). qa-test-run is graded as before. A panel block still fails qa-review.'
+        type: boolean
+        default: false
       qa-paths:
         description: 'Comma-separated glob patterns of the QA-owned paths the review panel runs on. A PR that touches none of them passes both check-runs as out of scope.'
         type: string
         default: 'e2e*/**,staging/github.com/loft-sh/vcluster/e2e/**,.github/workflows/e2e*.yaml'
+      review-paths:
+        description: 'Comma-separated glob patterns (the qa-paths syntax) of paths whose commit needs a finished panel review before merge, on top of the QA-owned paths; any finished review passes there. Empty: only the QA-owned paths.'
+        type: string
+        default: ''
+      review-exempt-logins:
+        description: 'Comma-separated logins: a head one of them pushed to a PR one of them opened skips the review-paths review.'
+        type: string
+        default: ''
       qa-team:
         description: 'org/slug of the team asked for a review on /qa-review human.'
         type: string
@@ -73,6 +85,9 @@ on:
     secrets:
       org-token:
         description: 'Token with read:org, used only to read override-teams membership (GITHUB_TOKEN cannot). Empty disables the teams.'
+        required: false
+      slack-webhook-url:
+        description: 'Slack incoming webhook. Set: an accepted /qa-review human posts the PR to that channel. Empty: no Slack message.'
         required: false
 
 jobs:
@@ -159,6 +174,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: .github/actions/qa-review-gate
       - uses: ./.github/actions/qa-review-gate
+        id: gate
         with:
           mode: ${{ github.event_name == 'pull_request_review' && 'review' || (github.event_name == 'workflow_run' || github.event_name == 'check_run') && 'ci' || github.base_ref != '' && 'bot' || github.event_name == 'workflow_dispatch' && 'sweep' || 'comment' }}
           override-logins: ${{ inputs.override-logins }}
@@ -166,8 +182,11 @@ jobs:
           org-token: ${{ secrets.org-token }} # zizmor: ignore[secrets-outside-env] -- PAT passed through workflow_call; the action maps it to env itself
           panel-login: ${{ inputs.panel-login }}
           bot-prs: ${{ inputs.bot-prs }}
+          backport-pass: ${{ inputs.backport-pass }}
           qa-team: ${{ inputs.qa-team }}
           qa-paths: ${{ inputs.qa-paths }}
+          review-paths: ${{ inputs.review-paths }}
+          review-exempt-logins: ${{ inputs.review-exempt-logins }}
           parked-paths: ${{ inputs.parked-paths }}
           check-name: ${{ inputs.check-name }}
           test-check-name: ${{ inputs.test-check-name }}
@@ -177,3 +196,15 @@ jobs:
           base-bound-workflows: ${{ inputs.base-bound-workflows }}
           pr-number: ${{ inputs.pr-number }}
           queued-sha: ${{ needs.tested.outputs.sha }}
+      # The check-run is already up, so a Slack failure must not turn the gate job red.
+      - name: Tell Slack that a PR waits for a QA engineer
+        if: steps.gate.outputs.slack-details != ''
+        continue-on-error: true
+        uses: loft-sh/github-actions/.github/actions/ci-test-notify@ci-test-notify/v1
+        with:
+          test-name: 'QA review needed'
+          status: info
+          header-emoji: '👀'
+          run-link-position: none
+          details: ${{ steps.gate.outputs.slack-details }}
+          webhook-url: ${{ secrets.slack-webhook-url }} # zizmor: ignore[secrets-outside-env] -- webhook passed through workflow_call; the action maps it to env itself
