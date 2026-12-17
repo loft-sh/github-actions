@@ -253,8 +253,8 @@ func TestSyncIssueSkipsArchivedIssues(t *testing.T) {
 			if syncer.skipped != 1 || syncer.released != 0 {
 				t.Errorf("skipped=%d released=%d, want skipped=1 released=0", syncer.skipped, syncer.released)
 			}
-			if len(fake.mutatedIssues) != 0 {
-				t.Errorf("archived issue was mutated: %v", fake.mutatedIssues)
+			if fake.stateLookups != 0 || len(fake.mutatedIssues) != 0 {
+				t.Errorf("archived issue reached Linear: stateLookups=%d mutations=%v", fake.stateLookups, fake.mutatedIssues)
 			}
 		})
 	}
