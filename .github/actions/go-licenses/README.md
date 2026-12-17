@@ -116,4 +116,4 @@ When `gh-access-token` is set, the action writes a git credential helper for `ht
 make test-go-licenses
 ```
 
-Runs the bats suites in `test/`: `run.bats` against `run.sh` with stubbed `go-licenses` and `go work` binaries, and `configure-git.bats` against `configure-git.sh` with a throwaway global git config.
+Runs the bats suites in `test/`: `run.bats` against `run.sh` with stubbed `go-licenses` and `go work` binaries, `install.bats` against `install.sh` with a stubbed `go` binary, and `configure-git.bats` against `configure-git.sh` with a throwaway global git config.
