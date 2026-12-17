@@ -271,14 +271,16 @@ type IssueDetails struct {
 	StateName   string
 	TeamName    string
 	ProjectName string
+	Archived    bool
 }
 
-// GetIssueDetails returns state, team, and project information for an issue.
+// GetIssueDetails returns state, team, project, and archive information for an issue.
 func (l *LinearClient) GetIssueDetails(ctx context.Context, issueID string) (*IssueDetails, error) {
 	var query struct {
 		Issue struct {
-			Id    string
-			State struct {
+			Id         string
+			ArchivedAt *string
+			State      struct {
 				Id   string
 				Name string
 			}
@@ -308,6 +310,7 @@ func (l *LinearClient) GetIssueDetails(ctx context.Context, issueID string) (*Is
 		StateName:   query.Issue.State.Name,
 		TeamName:    query.Issue.Team.Name,
 		ProjectName: query.Issue.Project.Name,
+		Archived:    query.Issue.ArchivedAt != nil,
 	}, nil
 }
 

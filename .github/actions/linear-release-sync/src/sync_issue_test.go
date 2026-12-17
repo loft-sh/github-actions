@@ -22,6 +22,7 @@ type fakeIssue struct {
 	project  string
 	state    string
 	stateID  string
+	archived bool
 	comments []string
 }
 
@@ -83,11 +84,16 @@ func (f *fakeLinear) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if issue.project != "" {
 			project = map[string]string{"name": issue.project}
 		}
+		var archivedAt any
+		if issue.archived {
+			archivedAt = "2026-12-14T10:00:00.000Z"
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"issue": map[string]any{
-			"id":      "uuid-" + id,
-			"state":   map[string]string{"id": issue.stateID, "name": issue.state},
-			"team":    map[string]string{"name": issue.team},
-			"project": project,
+			"id":         "uuid-" + id,
+			"archivedAt": archivedAt,
+			"state":      map[string]string{"id": issue.stateID, "name": issue.state},
+			"team":       map[string]string{"name": issue.team},
+			"project":    project,
 		}}})
 	}
 }
@@ -220,5 +226,51 @@ func TestSyncIssuesCountsSkipsSeparatelyFromFailures(t *testing.T) {
 	}
 	if fake.stateLookups != 1 {
 		t.Errorf("released state looked up %d times, want 1 (cached per team)", fake.stateLookups)
+	}
+}
+
+// Linear rejects commentCreate on archived issues with "Entity not found: Issue".
+func TestSyncIssueSkipsArchivedIssues(t *testing.T) {
+	testCases := []struct {
+		name  string
+		issue fakeIssue
+	}{
+		{"already released, stable comment pending", fakeIssue{team: "Engineering", state: "Released", stateID: fakeReleasedStateID, archived: true}},
+		{"ready for release", fakeIssue{team: "Engineering", state: "Ready for Release", stateID: "ready-state", archived: true}},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeLinear{
+				issues:      map[string]fakeIssue{"eng-1": tc.issue},
+				failComment: map[string]bool{"uuid-eng-1": true},
+			}
+			syncer := newTestSyncer(t, fake, "", "", "v5.0.1", true)
+
+			if err := syncer.syncIssue(context.Background(), "eng-1"); err != nil {
+				t.Fatalf("archived issue returned error: %v", err)
+			}
+			if syncer.skipped != 1 || syncer.released != 0 {
+				t.Errorf("skipped=%d released=%d, want skipped=1 released=0", syncer.skipped, syncer.released)
+			}
+			if fake.stateLookups != 0 || len(fake.mutatedIssues) != 0 {
+				t.Errorf("archived issue reached Linear: stateLookups=%d mutations=%v", fake.stateLookups, fake.mutatedIssues)
+			}
+		})
+	}
+}
+
+func TestSyncIssueFailsOnLiveReleasedIssueCommentFailure(t *testing.T) {
+	fake := &fakeLinear{
+		issues:      map[string]fakeIssue{"eng-1": {team: "Engineering", state: "Released", stateID: fakeReleasedStateID}},
+		failComment: map[string]bool{"uuid-eng-1": true},
+	}
+	syncer := newTestSyncer(t, fake, "", "", "v5.0.1", true)
+
+	if err := syncer.syncIssue(context.Background(), "eng-1"); err == nil {
+		t.Fatal("comment failure on a live issue returned nil, want error")
+	}
+	if syncer.skipped != 0 || syncer.released != 0 {
+		t.Errorf("skipped=%d released=%d, want both 0", syncer.skipped, syncer.released)
 	}
 }
