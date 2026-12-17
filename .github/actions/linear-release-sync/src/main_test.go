@@ -510,11 +510,11 @@ func TestIssueIDs_InvalidPatterns(t *testing.T) {
 			expectedLen: 0, // regex requires 2+ char prefix
 		},
 		{
-			name:        "too-long prefix matches substring",
+			name:        "too-long prefix rejected",
 			body:        "Fixes VERYLONGTEAMK-1",
 			branch:      "main",
 			teamKeys:    nil,
-			expectedLen: 1, // regex matches substring YLONGTEAMK-1
+			expectedLen: 0, // no boundary before YLONGTEAMK-1
 		},
 		{
 			name:        "number too long matches substring",
@@ -742,6 +742,48 @@ func TestExtractTeamKey(t *testing.T) {
 			result := extractTeamKey(tc.issueID)
 			if result != tc.expectedKey {
 				t.Errorf("extractTeamKey(%q) = %q, want %q", tc.issueID, result, tc.expectedKey)
+			}
+		})
+	}
+}
+
+func TestIssueIDs_RequiresBoundaryBeforeID(t *testing.T) {
+	teamKeys := ValidTeamKeys{"eng": {}, "engvml": {}, "engcp": {}, "devops": {}}
+
+	testCases := []struct {
+		name     string
+		body     string
+		expected []string
+	}{
+		{name: "project id rejected", body: "Part of the NICo project (P-ENGVML-1559).", expected: []string{}},
+		{name: "url slug rejected", body: "https://linear.app/loft/issue/ENGQA-639/qa-for-engcp-349", expected: []string{}},
+		{name: "prefixed word rejected", body: "the pre-DEVOPS-1083 shape", expected: []string{}},
+		{name: "id at body start", body: "ENG-1 fixes it", expected: []string{"eng-1"}},
+		{name: "id after text", body: "Part of ENG-1", expected: []string{"eng-1"}},
+		{name: "id in parentheses", body: "(ENG-1)", expected: []string{"eng-1"}},
+		{name: "id in linear url", body: "https://linear.app/loft/issue/ENG-1/some-title", expected: []string{"eng-1"}},
+		{name: "comma separated ids", body: "ENG-1,ENG-2", expected: []string{"eng-1", "eng-2"}},
+		{name: "space separated ids", body: "ENG-1 ENG-2", expected: []string{"eng-1", "eng-2"}},
+		{name: "id after newline", body: "Fixes:\nENG-1", expected: []string{"eng-1"}},
+		{name: "id in brackets", body: "[ENG-1](https://example.com)", expected: []string{"eng-1"}},
+		{name: "project id next to real id", body: "Closes ENG-1, part of P-ENGVML-1559", expected: []string{"eng-1"}},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			pr := LinearPullRequest{
+				PullRequest:   pullrequests.PullRequest{Number: 9632, Body: tc.body},
+				validTeamKeys: teamKeys,
+			}
+
+			ids := pr.IssueIDs()
+			if len(ids) != len(tc.expected) {
+				t.Fatalf("expected %v, got %v", tc.expected, ids)
+			}
+			for i, id := range ids {
+				if id != tc.expected[i] {
+					t.Errorf("at index %d: expected %q, got %q", i, tc.expected[i], id)
+				}
 			}
 		})
 	}

@@ -289,7 +289,7 @@ func (s *issueSyncer) releasedStateID(ctx context.Context, teamName string) (str
 	return stateID, nil
 }
 
-// syncIssue applies the release to one issue. Filtered issues count as skipped, not failed.
+// syncIssue applies the release to one issue. Filtered, archived and unreleasable issues count as skipped, not failed.
 func (s *issueSyncer) syncIssue(ctx context.Context, issueID string) error {
 	issueDetails, err := s.client.GetIssueDetails(ctx, issueID)
 	if err != nil {
@@ -317,6 +317,11 @@ func (s *issueSyncer) syncIssue(ctx context.Context, issueID string) error {
 	}
 
 	releasedStateID, err := s.releasedStateID(ctx, issueDetails.TeamName)
+	if errors.Is(err, ErrNoWorkflowFound) {
+		s.logger.Info("Skipping issue from a team without a released state", "issueID", issueID, "team", issueDetails.TeamName)
+		s.skipped++
+		return nil
+	}
 	if err != nil {
 		s.logger.Error("Failed to get released state for team", "issueID", issueID, "team", issueDetails.TeamName, "error", err)
 		return err
