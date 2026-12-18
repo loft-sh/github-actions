@@ -479,6 +479,24 @@ dispatched_release() {
   [ "$(tag_commit example-action/v4)" = "$OLD_SHA" ]
 }
 
+@test "a Claude mention workflow change advances claude and leaves review alone" {
+  local workflow=.github/workflows/claude.yaml
+  local review_workflow=.github/workflows/claude-code-review.yaml
+  merge_files "$workflow=on: workflow_call" "$review_workflow=on: workflow_call"
+  local previous_sha=$MERGE_SHA
+  git -C "$WORK" tag claude/v1 "$previous_sha"
+  git -C "$WORK" tag claude-code-review/v1 "$previous_sha"
+  git -C "$WORK" push -q origin refs/tags/claude/v1 refs/tags/claude-code-review/v1
+
+  merge_files "$workflow=# Claude Code update"
+  write_push_event '[]'
+  run bash -c "cd '$WORK' && bash '$SCRIPT'"
+
+  [ "$status" -eq 0 ]
+  [ "$(tag_commit claude/v1)" = "$MERGE_SHA" ]
+  [ "$(tag_commit claude-code-review/v1)" = "$previous_sha" ]
+}
+
 @test "an unregistered workflow moves nothing" {
   export GH_FILES_JSON='[[{"filename":".github/workflows/some-other.yaml"}]]'
   run bash -c "cd '$WORK' && bash '$SCRIPT'"
