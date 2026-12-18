@@ -102,6 +102,7 @@ declare -A workflow_actions=(
   ["flake-autopilot-refresh.yaml"]=flake-autopilot
 )
 declare -A standalone_workflow_tags=(
+  ["claude.yaml"]=claude
   ["claude-code-review.yaml"]=claude-code-review
 )
 

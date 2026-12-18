@@ -1,3 +1,4 @@
+# Changes to this workflow advance claude/v1 after merge.
 name: Claude Code
 
 on:
@@ -57,6 +58,6 @@ jobs:
 
       - name: Run Claude Code
         id: claude
-        uses: anthropics/claude-code-action@8cf3482550831fb35a4fc3fbf7ca139cf8028b4c # v1
+        uses: anthropics/claude-code-action@1463cfd7af7b9e244a56c736ec4211eef055575f # upstream main, Claude Code 2.1.347
         with:
           anthropic_api_key: ${{ secrets.anthropic-api-key }} # zizmor: ignore[secrets-outside-env] -- API key passed via workflow_call, not a repo secret
