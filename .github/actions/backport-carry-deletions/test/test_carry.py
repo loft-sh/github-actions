@@ -66,7 +66,8 @@ class FakeGitHub:
                 raise RuntimeError("HTTP 403: Resource not accessible by integration")
             return [{"name": body["labels"][0]}]
         if path == "/user":
-            return {"login": "loft-bot"}
+            # What an Actions or GitHub App token gets (sandbox run 50367611708).
+            raise RuntimeError("HTTP Error 403: Forbidden")
         if path.startswith("/repos/acme/app/issues/42/comments?"):
             return self.comments
         return {}
@@ -402,6 +403,33 @@ def test_comment_is_not_repeated_when_nothing_new_was_carried(repo, monkeypatch)
 
     assert not [c for c in fake.calls if c[0] in ("POST", "PATCH") and "/comments" in c[1]]
     assert LABEL in fake.calls
+
+
+def test_new_carry_updates_the_earlier_note(repo, monkeypatch):
+    on_release(repo, edit_licenses_on_release)
+    bot_backport(repo, on_main(repo, delete_licenses))
+    earlier = {"id": 9, "user": {"login": "someone-else"}, "body": carry.MARKER + "\n\nearlier"}
+    other = {"id": 8, "user": {"login": "loft-bot"}, "body": "LGTM"}
+    fake = FakeGitHub([other, earlier])
+    monkeypatch.setattr(carry, "api", fake)
+
+    result = carry.carry(TARGET, BRANCH, "origin", push=True)
+
+    writes = [c for c in fake.calls if c[0] in ("POST", "PATCH") and "/comments" in c[1]]
+    assert [(c[0], c[1]) for c in writes] == [("PATCH", "/repos/acme/app/issues/comments/9")]
+    assert result["commit"][:12] in writes[0][2]["body"]
+
+
+def test_comment_needs_no_user_lookup(repo, monkeypatch):
+    on_release(repo, edit_licenses_on_release)
+    bot_backport(repo, on_main(repo, delete_licenses))
+    fake = FakeGitHub()
+    monkeypatch.setattr(carry, "api", fake)
+
+    carry.carry(TARGET, BRANCH, "origin", push=True)
+
+    assert not [c for c in fake.calls if c[1] == "/user"]
+    assert comment_posted(fake).startswith(carry.MARKER)
 
 
 # --- holding the PR for a person ---
