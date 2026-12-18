@@ -27,10 +27,10 @@ inputs:
     required: false
     default: ''
   github-token:
-    description: 'Token with contents write on the repository, to fetch and push the backport branch, and pull-requests write, to comment on the backport PR. Supplied to git through the environment, never argv or .git/config.'
+    description: 'Token with contents write on the repository, to fetch and push the backport branch, and pull-requests write, to label and comment on the backport PR. Supplied to git through the environment, never argv or .git/config.'
     required: true
   push:
-    description: 'false builds the commit without pushing it or commenting (dry run).'
+    description: 'false builds the commit without pushing, labeling or commenting (dry run).'
     required: false
     default: 'true'
 

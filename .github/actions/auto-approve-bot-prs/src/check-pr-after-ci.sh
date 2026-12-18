@@ -8,10 +8,12 @@
 #
 # A label in SKIP_LABELS keeps the PR for a person. It is read here, after CI,
 # because a label added before a push is always visible to the run for that
-# push, and runs for older heads stop at the head check.
+# push, and runs for older heads stop at the head check. backport-needs-review
+# is always on the list: the backport workflow puts it on a backport whose
+# conflicted cherry-pick it changed or flagged (DEVOPS-2324).
 #
 # Required env: GH_TOKEN, GITHUB_REPOSITORY, PR_NUMBER, EXPECTED_HEAD_SHA
-# Optional env: SKIP_LABELS (comma-separated label names)
+# Optional env: SKIP_LABELS (comma-separated label names, added to backport-needs-review)
 # Writes: proceed=true|false to $GITHUB_OUTPUT (and stdout).
 # Always exits 0 after validating required env.
 set -euo pipefail
@@ -22,6 +24,8 @@ set -euo pipefail
 
 # shellcheck source=.github/actions/auto-approve-bot-prs/src/lib/log.sh
 . "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib/log.sh"
+
+export SKIP_LABELS="backport-needs-review${SKIP_LABELS:+,$SKIP_LABELS}"
 
 emit() {
   local k="$1" v="$2"

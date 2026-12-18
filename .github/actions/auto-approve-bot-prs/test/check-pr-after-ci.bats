@@ -112,6 +112,19 @@ kv() { grep "^$1=" "$GITHUB_OUTPUT" | tail -n1; }
   [ "$(kv proceed)" = "proceed=true" ]
 }
 
+@test "backport-needs-review keeps the PR for a person without skip-labels" {
+  GH_MOCK_MERGEABLE=true GH_MOCK_LABELS='["Backport-Needs-Review"]' run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(kv proceed)" = "proceed=false" ]
+  [[ "$output" == *"::notice::PR #42 is labeled 'Backport-Needs-Review'"* ]]
+}
+
+@test "backport-needs-review holds alongside the caller's skip-labels" {
+  GH_MOCK_MERGEABLE=true GH_MOCK_LABELS='["backport-needs-review"]' SKIP_LABELS="backport-ai-resolved" run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(kv proceed)" = "proceed=false" ]
+}
+
 @test "without skip-labels a labeled PR proceeds as before" {
   GH_MOCK_MERGEABLE=true GH_MOCK_LABELS='["backport-ai-resolved"]' run "$SCRIPT"
   [ "$status" -eq 0 ]

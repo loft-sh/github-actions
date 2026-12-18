@@ -156,6 +156,14 @@ class CompletionTests(unittest.TestCase):
                 self.reconcile()
                 self.assertEqual(self.api.writes, [])
 
+    def test_backport_hold_label_is_always_a_skip_label(self):
+        self.assertEqual(completion.skip_labels(""), {"backport-needs-review"})
+        self.assertEqual(completion.skip_labels(" Backport-AI-Resolved , hold "),
+                         {"backport-ai-resolved", "hold", "backport-needs-review"})
+        self.api.pr["labels"] = [{"name": "Backport-Needs-Review"}]
+        completion.reconcile(self.api, self.api, REPO, {"loft-bot"}, completion.skip_labels(""))
+        self.assertEqual(self.api.writes, [])
+
     def test_only_a_head_with_the_gate_bot_pass_is_approved(self):
         def qa(external_id, id=5, app=15368):
             return {**check("qa-review", id=id, app=app), "external_id": external_id}

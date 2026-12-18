@@ -267,6 +267,12 @@ The backport workflow's AI pass labels its PRs `backport-ai-resolved`, so a
 caller that wants AI-written backports reviewed passes
 `skip-labels: backport-ai-resolved`.
 
+`backport-needs-review` is always on the list, whatever `skip-labels` says.
+[`backport-carry-deletions`](../backport-carry-deletions/README.md) puts it on
+a backport whose conflicted cherry-pick it changed or flagged: it deleted files
+the source change deletes, or the pick brought back a file the release branch
+had deleted.
+
 A backport head that a person pushed is also left for a person, unless the push
 left the diff unchanged (a rebase): GitHub then moves this approver's approval to
 the new head, and the gate keeps its bot pass there (ENGQA-1983). In a repo that
@@ -371,7 +377,7 @@ PR is benign, and a PR closed unmerged is a human decision.
 |       github-token        | string |   true   |                                                                            |                                   PAT used to read PR state <br>and approve. Must NOT match the <br>PR author. Also used to merge <br>when merge-token is omitted.                                    |
 |       merge-method        | string |  false   |                                 `"squash"`                                 |                                                                                  Merge method (squash|merge|rebase)                                                                                   |
 |        merge-token        | string |  false   |                                                                            |             Optional token used only to merge <br>when auto-merge is true. Defaults to <br>github-token. It may match the PR <br>author, but needs a merge path <br>on the base branch.               |
-|        skip-labels        | string |  false   |                                                                            |                             Comma-separated labels that keep a PR <br>for a person: a PR carrying <br>one is never approved. Read after <br>CI, right before approving.                               |
+|        skip-labels        | string |  false   |                                                                            |      Comma-separated labels that keep a PR <br>for a person: a PR carrying <br>one is never approved. Read after <br>CI, right before approving. backport-needs-review is <br>always included.        |
 |      trusted-authors      | string |  false   | `"renovate[bot],ops-dependency-updater[bot],loft-bot,github-actions[bot]"` |                                                                              Comma-separated list of trusted bot logins                                                                               |
 |     wait-max-attempts     | string |  false   |                                   `"90"`                                   |                                                                         Max polling attempts waiting for other <br>CI checks                                                                          |
 |     wait-min-attempts     | string |  false   |                                   `"12"`                                   |                          Minimum polls before ci_green=true is allowed. <br>Prevents early approval while slow external <br>checks (e.g. Netlify) have not yet registered.                            |

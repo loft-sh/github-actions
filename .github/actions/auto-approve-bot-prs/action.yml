@@ -46,7 +46,7 @@ inputs:
     required: false
     default: '10'
   skip-labels:
-    description: 'Comma-separated labels that keep a PR for a person: a PR carrying one is never approved. Read after CI, right before approving.'
+    description: 'Comma-separated labels that keep a PR for a person: a PR carrying one is never approved. Read after CI, right before approving. backport-needs-review is always included.'
     required: false
     default: ''
 

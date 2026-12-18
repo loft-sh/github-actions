@@ -15,6 +15,9 @@ QA_REVIEW, BOT_PASS, GITHUB_ACTIONS_APP = "qa-review", "qa-review-gate:bot", 153
 # Issue events that record a pull request's base branch changing: by hand, or by
 # GitHub when the old base branch was deleted.
 RETARGET_EVENTS = frozenset({"base_ref_changed", "automatic_base_change_succeeded"})
+# Always a skip label: the backport workflow puts it on a backport whose
+# conflicted cherry-pick it changed or flagged (DEVOPS-2324).
+HOLD_LABEL = "backport-needs-review"
 
 
 class Skip(Exception):
@@ -226,6 +229,11 @@ def passed(api, repo, sha, names, runs):
             raise Skip(f"extra required check {name!r} is pending or has not passed")
 
 
+def skip_labels(raw):
+    """Labels that keep a PR for a person: the caller's list plus HOLD_LABEL, lowercased."""
+    return {s.strip().lower() for s in raw.split(",") if s.strip()} | {HOLD_LABEL}
+
+
 def eligible(pr, repo, sha, authors, skip_labels):
     return (
         pr["state"] == "open" and not pr["draft"]
@@ -401,7 +409,7 @@ def main():
             raise ValueError("invalid repository")
         reader, approver = GitHub(os.environ["CI_READ_TOKEN"]), GitHub(os.environ["APPROVER_TOKEN"])
         authors = set(os.environ["TRUSTED_AUTHORS"].split(","))
-        labels = {s.strip().lower() for s in os.environ.get("SKIP_LABELS", "").split(",") if s.strip()}
+        labels = skip_labels(os.environ.get("SKIP_LABELS", ""))
         extra = extra_required_checks(os.environ.get("EXTRA_REQUIRED_CHECKS", ""))
         if event_name == "schedule":
             reconcile(reader, approver, repo, authors, labels, extra)

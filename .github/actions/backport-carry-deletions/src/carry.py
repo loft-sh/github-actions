@@ -20,13 +20,16 @@ those two lines. A conflicted path is a lost deletion when:
     touched it.
 
 It deletes those paths in one commit, pushes it to the branch and says so on
-the backport PR. The working tree and the checked-out branch are never touched:
+the backport PR. Before the push it labels the PR backport-needs-review:
+auto-approve-bot-prs never approves a PR with that label, so a person checks
+the change before it merges. The working tree and the checked-out branch are never touched:
 the commit is built on a temporary index.
 
 A conflicted path the release branch did not have before the backport, but the
 branch tip has, came back from the source side of a delete/modify conflict: the
 release branch had deleted it. Which side is right needs a person, so that path
-is only reported, with a warning and on the PR.
+is only reported, with a warning and on the PR, and the PR gets the same
+label.
 
 Advisory: every path, including an unexpected exception, ends with exit 0 and a
 conclusion of carried, unchanged, skipped or failed. A second run finds nothing
@@ -60,6 +63,9 @@ import urllib.request
 BOT_NAME = "github-actions[bot]"
 BOT_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com"
 MARKER = "<!-- backport-carry-deletions -->"
+# auto-approve-bot-prs never approves a PR with this label, so a person reads
+# the change this script made or the file it reports.
+HOLD_LABEL = "backport-needs-review"
 
 PICKED_FROM = re.compile(r"^\(cherry picked from commit ([0-9a-f]{40})\)$", re.M)
 
@@ -226,7 +232,8 @@ def commit_deletions(tip: str, paths: list[str], target: str) -> str:
                "-m", body, env=ident).strip()
 
 
-def comment_body(target: str, commit: str, deleted: list[str], review: list[str]) -> str:
+def comment_body(target: str, commit: str, deleted: list[str], review: list[str],
+                 held: bool = False) -> str:
     parts = [MARKER]
     if deleted:
         listed = "\n".join(f"- `{p}`" for p in deleted)
@@ -243,18 +250,27 @@ def comment_body(target: str, commit: str, deleted: list[str], review: list[str]
             f"The cherry-pick conflicted on files `{target}` had deleted and the source change "
             "modifies. The backport brings back the source's copy, without conflict markers. "
             f"Check whether `{target}` needs them; if not, delete them in this PR.\n\n{listed}")
+    if held:
+        parts.append(f"Auto-approve is off: the `{HOLD_LABEL}` label keeps this PR for a person.")
     return "\n\n".join(parts)
 
 
-def comment(branch: str, body: str, made_commit: bool) -> None:
-    """Post on the open backport PR, or update the earlier note when this run made a commit."""
+def open_pr(branch: str) -> int | None:
     repo = os.environ["GITHUB_REPOSITORY"]
     head = urllib.parse.quote(f"{repo.split('/')[0]}:{branch}")
     prs = api("GET", f"/repos/{repo}/pulls?state=open&head={head}")
-    if not prs:
-        print(f"::warning::no open PR for {branch}, so the note was not posted")
-        return
-    number = prs[0]["number"]
+    return prs[0]["number"] if prs else None
+
+
+def hold(number: int) -> None:
+    """Label the PR so auto-approve leaves it for a person. Adding a label it has is a no-op."""
+    api("POST", f"/repos/{os.environ['GITHUB_REPOSITORY']}/issues/{number}/labels",
+        {"labels": [HOLD_LABEL]})
+
+
+def comment(number: int, body: str, made_commit: bool) -> None:
+    """Post on the backport PR, or update the earlier note when this run made a commit."""
+    repo = os.environ["GITHUB_REPOSITORY"]
     login = api("GET", "/user")["login"]
     notes = [c for c in api("GET", f"/repos/{repo}/issues/{number}/comments?per_page=100")
              if c["user"]["login"] == login and c["body"].startswith(MARKER)]
@@ -273,7 +289,8 @@ def carry(target: str, branch: str, remote: str, push: bool) -> dict:
     for path in review:
         print(f"::warning::{branch}: {path} was deleted on {target}; the conflicted pick brings "
               "back the source's copy. Check whether it belongs there")
-    result = {"target": target, "branch": branch, "deleted": delete, "review": review, "commit": ""}
+    result = {"target": target, "branch": branch, "deleted": delete, "review": review, "commit": "",
+              "held": False}
     if not delete:
         result.update(conclusion="unchanged", reason=f"{branch}: no deletion to carry"
                       + (f", {len(review)} file(s) to review" if review else ""))
@@ -282,11 +299,28 @@ def carry(target: str, branch: str, remote: str, push: bool) -> dict:
         result.update(commit=commit, conclusion="carried",
                       reason=f"{branch}: deleted {len(delete)} file(s) the source change deletes")
         print(f"::notice::{branch}: deleting {', '.join(delete)}, which the source change deletes")
-        if push:
-            git("push", "-q", remote, f"{commit}:refs/heads/{branch}")
-    if push and (delete or review):
+    if not push or not (delete or review):
+        return result
+    # Label before the push, so auto-approve never sees the new head without it.
+    # The deletion is what the source change does, so a failed label does not
+    # stop the push; it only warns.
+    number = None
+    try:
+        number = open_pr(branch)
+        if number is None:
+            print(f"::warning::no open PR for {branch}, so it was not held for review and the note was not posted")
+        else:
+            hold(number)
+            result["held"] = True
+    except Exception as e:  # noqa: BLE001 -- the hold is a safeguard; the carry goes on
+        print(f"::warning::{branch}: could not label the backport PR {HOLD_LABEL}, so auto-approve "
+              f"may approve it; review it by hand: {e}")
+    if delete:
+        git("push", "-q", remote, f"{result['commit']}:refs/heads/{branch}")
+    if number is not None:
         try:
-            comment(branch, comment_body(target, result["commit"][:12], delete, review), bool(delete))
+            comment(number, comment_body(target, result["commit"][:12], delete, review, result["held"]),
+                    bool(delete))
         except Exception as e:  # noqa: BLE001 -- the commit is pushed; the note is extra
             print(f"::warning::{branch}: could not comment on the backport PR: {e}")
     return result
