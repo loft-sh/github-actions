@@ -269,11 +269,13 @@ def hold(number: int) -> None:
 
 
 def comment(number: int, body: str, made_commit: bool) -> None:
-    """Post on the backport PR, or update the earlier note when this run made a commit."""
+    """Post on the backport PR, or update the earlier note when this run made a commit.
+
+    The marker finds the earlier note. An Actions or GitHub App token cannot read
+    GET /user, so a lookup of the token's login would stop the comment for them."""
     repo = os.environ["GITHUB_REPOSITORY"]
-    login = api("GET", "/user")["login"]
     notes = [c for c in api("GET", f"/repos/{repo}/issues/{number}/comments?per_page=100")
-             if c["user"]["login"] == login and c["body"].startswith(MARKER)]
+             if (c.get("body") or "").startswith(MARKER)]
     if not notes:
         api("POST", f"/repos/{repo}/issues/{number}/comments", {"body": body})
     elif made_commit:
