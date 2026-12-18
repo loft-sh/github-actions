@@ -11,7 +11,7 @@ inputs:
     description: Comma-separated trusted bot logins; only backport branches qualify.
     default: loft-bot
   skip-labels:
-    description: Comma-separated labels that leave the PR for a person.
+    description: Comma-separated labels that leave the PR for a person. backport-needs-review is always included.
     default: ''
   extra-required-checks:
     description: >-

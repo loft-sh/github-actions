@@ -262,7 +262,7 @@ See [select-backport-source-prs README](./.github/actions/select-backport-source
 
 ### Backport Carry Deletions Action
 
-Deletes, on a backport branch, the files the source change deletes but a conflicted cherry-pick kept. With `commitConflicts`, a modify/delete conflict leaves the release branch's copy in place with no conflict markers, so the deletion was lost without a trace (DEVOPS-2324). Reads the `# Conflicts:` list each backport commit records, pushes one deletion commit and comments on the backport PR; files the release branch had deleted and the pick brought back are reported, not changed. Wired into [`backport.yaml`](./docs/workflows/backport.md) after the cherry-picks and run first by `backport-fix-imports`; advisory, never fails the job.
+Deletes, on a backport branch, the files the source change deletes but a conflicted cherry-pick kept. With `commitConflicts`, a modify/delete conflict leaves the release branch's copy in place with no conflict markers, so the deletion was lost without a trace (DEVOPS-2324). Reads the `# Conflicts:` list each backport commit records, pushes one deletion commit and comments on the backport PR; files the release branch had deleted and the pick brought back are reported, not changed. Either way the PR gets `backport-needs-review`, which `auto-approve-bot-prs` never approves. Wired into [`backport.yaml`](./docs/workflows/backport.md) after the cherry-picks and run first by `backport-fix-imports`; advisory, never fails the job.
 
 **Location:** `.github/actions/backport-carry-deletions`
 

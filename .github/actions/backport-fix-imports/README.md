@@ -14,7 +14,8 @@ already exists on the remote:
 
 0. Runs [`backport-carry-deletions`](../backport-carry-deletions/README.md) on
    the branch: deletes the files the source change deletes but a conflicted
-   cherry-pick kept. It is here so `backport/v1`, whose workflow file is
+   cherry-pick kept, and labels the PR `backport-needs-review` so a person
+   reviews it. It is here so `backport/v1`, whose workflow file is
    frozen, gets it through this action's floating tag.
 1. Reads the root `go.mod` on the source and target branches and maps the
    modules the repository owns: the `module` line, and `replace` directives

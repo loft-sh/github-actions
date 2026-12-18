@@ -38,8 +38,15 @@ deleted the file and the source change modifies it, so git kept the source's
 copy. Which side is right needs a person, so the action only reports it, with a
 warning and in the same PR comment.
 
-A second run finds nothing to delete and changes nothing. The PR comment is
-posted once and updated only when a run makes a new commit. The action never
+In both cases the backport PR gets the `backport-needs-review` label, added
+before the push. [`auto-approve-bot-prs`](../auto-approve-bot-prs/README.md)
+never approves a PR with that label, so a person checks the change or the
+reported file before the PR merges. If the label cannot be added, the deletion
+is still pushed, with a warning to review the PR by hand: it only does what the
+source change does.
+
+A second run finds nothing to delete and changes nothing; adding the label
+again is a no-op. The PR comment is posted once and updated only when a run makes a new commit. The action never
 fails the job: every failure path ends with `conclusion=failed`, a one-line
 `reason` and exit 0.
 
@@ -82,14 +89,14 @@ makes the deletion commit trigger the backport PR's CI.
 
 <!-- AUTO-DOC-INPUT:START - Do not remove or modify this section -->
 
-|      INPUT      |  TYPE  | REQUIRED | DEFAULT  |                                                                                                             DESCRIPTION                                                                                                              |
-|-----------------|--------|----------|----------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| backport-branch | string |  false   |          |                                                                            The backport branch of target-branch, instead <br>of the one pr-number names.                                                                             |
-|  github-token   | string |   true   |          | Token with contents write on the <br>repository, to fetch and push the <br>backport branch, and pull-requests write, to <br>comment on the backport PR. Supplied <br>to git through the environment, never <br>argv or .git/config.  |
-|    pr-number    | string |  false   |          |                                                                                                  Number of the source pull request.                                                                                                  |
-|      push       | string |  false   | `"true"` |                                                                               false builds the commit without pushing <br>it or commenting (dry run).                                                                                |
-|  target-branch  | string |  false   |          |                                                                                           One release branch, instead of target-branches.                                                                                            |
-| target-branches | string |  false   |  `"[]"`  |      JSON array of release branches the <br>backport targets, e.g. ["release-4.11"]. With pr-number, <br>each branch is backport/<target>/pr-<pr-number>, or its <br>multi-commit form. Ignored when target-branch is <br>set.       |
+|      INPUT      |  TYPE  | REQUIRED | DEFAULT  |                                                                                                                  DESCRIPTION                                                                                                                   |
+|-----------------|--------|----------|----------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| backport-branch | string |  false   |          |                                                                                 The backport branch of target-branch, instead <br>of the one pr-number names.                                                                                  |
+|  github-token   | string |   true   |          | Token with contents write on the <br>repository, to fetch and push the <br>backport branch, and pull-requests write, to <br>label and comment on the backport <br>PR. Supplied to git through the <br>environment, never argv or .git/config.  |
+|    pr-number    | string |  false   |          |                                                                                                       Number of the source pull request.                                                                                                       |
+|      push       | string |  false   | `"true"` |                                                                                false builds the commit without pushing, <br>labeling or commenting (dry run).                                                                                  |
+|  target-branch  | string |  false   |          |                                                                                                One release branch, instead of target-branches.                                                                                                 |
+| target-branches | string |  false   |  `"[]"`  |           JSON array of release branches the <br>backport targets, e.g. ["release-4.11"]. With pr-number, <br>each branch is backport/<target>/pr-<pr-number>, or its <br>multi-commit form. Ignored when target-branch is <br>set.            |
 
 <!-- AUTO-DOC-INPUT:END -->
 

@@ -32,7 +32,7 @@ on:
         type: string
         default: '10'
       skip-labels:
-        description: 'Comma-separated labels that keep a PR for a person, e.g. backport-ai-resolved. A PR carrying one is never approved.'
+        description: 'Comma-separated labels that keep a PR for a person, e.g. backport-ai-resolved. A PR carrying one is never approved. backport-needs-review is always included.'
         type: string
         default: ''
       extra-required-checks:

@@ -48,14 +48,23 @@ def tree(repo: Path, rev: str) -> set[str]:
 
 
 class FakeGitHub:
-    def __init__(self, comments=None):
+    def __init__(self, comments=None, prs=None, fail_labels=False, on_label=None):
         self.calls: list[tuple[str, str, dict | None]] = []
         self.comments = comments or []
+        self.prs = [{"number": 42}] if prs is None else prs
+        self.fail_labels = fail_labels
+        self.on_label = on_label
 
     def __call__(self, method, path, body=None):
         self.calls.append((method, path, body))
         if path.startswith("/repos/acme/app/pulls?"):
-            return [{"number": 42}]
+            return self.prs
+        if path == "/repos/acme/app/issues/42/labels":
+            if self.on_label:
+                self.on_label()
+            if self.fail_labels:
+                raise RuntimeError("HTTP 403: Resource not accessible by integration")
+            return [{"name": body["labels"][0]}]
         if path == "/user":
             return {"login": "loft-bot"}
         if path.startswith("/repos/acme/app/issues/42/comments?"):
@@ -373,7 +382,7 @@ def test_comment_names_the_carried_files_and_the_commit(repo, monkeypatch):
 
     result = carry.carry(TARGET, BRANCH, "origin", push=True)
 
-    posts = [c for c in fake.calls if c[0] == "POST"]
+    posts = [c for c in fake.calls if c[0] == "POST" and c[1].endswith("/comments")]
     assert len(posts) == 1
     assert posts[0][1] == "/repos/acme/app/issues/42/comments"
     body = posts[0][2]["body"]
@@ -391,4 +400,95 @@ def test_comment_is_not_repeated_when_nothing_new_was_carried(repo, monkeypatch)
 
     carry.carry(TARGET, BRANCH, "origin", push=True)
 
-    assert not [c for c in fake.calls if c[0] in ("POST", "PATCH")]
+    assert not [c for c in fake.calls if c[0] in ("POST", "PATCH") and "/comments" in c[1]]
+    assert LABEL in fake.calls
+
+
+# --- holding the PR for a person ---
+
+LABEL = ("POST", "/repos/acme/app/issues/42/labels", {"labels": ["backport-needs-review"]})
+
+
+def comment_posted(fake: FakeGitHub) -> str:
+    return next(c[2]["body"] for c in fake.calls if c[0] == "POST" and c[1].endswith("/comments"))
+
+
+def test_carried_pr_is_labeled_before_the_push(repo, monkeypatch):
+    on_release(repo, edit_licenses_on_release)
+    tip = bot_backport(repo, on_main(repo, delete_licenses))
+    seen = []
+    fake = FakeGitHub(on_label=lambda: seen.append(
+        git(repo, "ls-remote", "origin", f"refs/heads/{BRANCH}").split()[0]))
+    monkeypatch.setattr(carry, "api", fake)
+
+    result = carry.carry(TARGET, BRANCH, "origin", push=True)
+
+    assert LABEL in fake.calls
+    assert seen == [tip]  # auto-approve never sees the new head unlabeled
+    assert result["held"] is True
+    assert git(repo, "rev-parse", remote_tip(repo)) == result["commit"]
+    assert "`backport-needs-review`" in comment_posted(fake)
+
+
+def test_reported_file_holds_the_pr_without_a_commit(repo, monkeypatch):
+    on_release(repo, lambda r: (r / "docs/report.mdx").unlink())
+    tip = bot_backport(repo, on_main(repo, lambda r: write(r, "docs/report.mdx", "# report v2\n")))
+    fake = FakeGitHub()
+    monkeypatch.setattr(carry, "api", fake)
+
+    result = carry.carry(TARGET, BRANCH, "origin", push=True)
+
+    assert result["conclusion"] == "unchanged"
+    assert result["held"] is True
+    assert LABEL in fake.calls
+    assert git(repo, "rev-parse", remote_tip(repo)) == tip
+    assert "`backport-needs-review`" in comment_posted(fake)
+
+
+def test_failed_label_still_carries_the_deletion(repo, monkeypatch, capsys):
+    on_release(repo, edit_licenses_on_release)
+    bot_backport(repo, on_main(repo, delete_licenses))
+    fake = FakeGitHub(fail_labels=True)
+    monkeypatch.setattr(carry, "api", fake)
+
+    result = carry.carry(TARGET, BRANCH, "origin", push=True)
+
+    assert result["conclusion"] == "carried"
+    assert result["held"] is False
+    assert ".github/workflows/go-licenses.yaml" not in tree(repo, remote_tip(repo))
+    assert "could not label the backport PR backport-needs-review" in capsys.readouterr().out
+    assert "Auto-approve is off" not in comment_posted(fake)
+
+
+def test_no_open_pr_still_carries_and_labels_nothing(repo, monkeypatch):
+    on_release(repo, edit_licenses_on_release)
+    bot_backport(repo, on_main(repo, delete_licenses))
+    fake = FakeGitHub(prs=[])
+    monkeypatch.setattr(carry, "api", fake)
+
+    result = carry.carry(TARGET, BRANCH, "origin", push=True)
+
+    assert result["held"] is False
+    assert ".github/workflows/go-licenses.yaml" not in tree(repo, remote_tip(repo))
+    assert not [c for c in fake.calls if c[0] == "POST"]
+
+
+def test_nothing_to_carry_or_report_makes_no_api_call(repo, monkeypatch):
+    bot_backport(repo, on_main(repo, delete_licenses))
+    fake = FakeGitHub()
+    monkeypatch.setattr(carry, "api", fake)
+
+    carry.carry(TARGET, BRANCH, "origin", push=True)
+
+    assert fake.calls == []
+
+
+def test_dry_run_makes_no_api_call(repo, monkeypatch):
+    on_release(repo, edit_licenses_on_release)
+    bot_backport(repo, on_main(repo, delete_licenses))
+    fake = FakeGitHub()
+    monkeypatch.setattr(carry, "api", fake)
+
+    carry.carry(TARGET, BRANCH, "origin", push=False)
+
+    assert fake.calls == []
