@@ -5,9 +5,8 @@
 # an override instead: those make the required checks green, and this approval
 # would then let that person merge their own commit with no review.
 #
-# A repo without the gate has no `qa-review` run from GitHub Actions, and
-# nothing changes there. Other bot PRs (Renovate, chore) are not backports and
-# are not checked.
+# A repo without the gate has no `qa-review` run from GitHub Actions, so its
+# backports are left for a person. Other bot PRs are not checked.
 #
 # Required env: GH_TOKEN (the CI read token), GITHUB_REPOSITORY, PR_NUMBER,
 #               PR_BRANCH, PR_HEAD_SHA
@@ -43,7 +42,13 @@ if ! newest=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${PR_HEAD_SHA}/check-ru
   exit 0
 fi
 
-if [ "$newest" = "none" ] || [ "${newest%%^*}" = "qa-review-gate:bot" ]; then
+if [ "$newest" = "none" ]; then
+  echo "::warning::No qa-review check found for this head; add the qa-review gate to the repository."
+  emit proceed false
+  exit 0
+fi
+
+if [ "${newest%%^*}" = "qa-review-gate:bot" ]; then
   emit proceed true
   exit 0
 fi
