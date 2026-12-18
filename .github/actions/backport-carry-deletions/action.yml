@@ -1,0 +1,64 @@
+name: Backport carry deletions
+description: |
+  Delete, on a backport branch, the files the source change deletes but a
+  conflicted cherry-pick kept. With commitConflicts the backport bot commits a
+  modify/delete conflict as it stands: the release branch's copy stays, with no
+  conflict markers, so the deletion is lost without a trace. This action reads
+  the "# Conflicts:" list each backport commit records, deletes the paths the
+  source change deletes, pushes one commit and says so on the backport PR.
+  Files the release branch had deleted and the pick brought back are reported,
+  not changed. Advisory: every failure path warns and exits 0, so it never
+  fails the backport that calls it.
+inputs:
+  target-branches:
+    description: 'JSON array of release branches the backport targets, e.g. ["release-4.11"]. With pr-number, each branch is backport/<target>/pr-<pr-number>, or its multi-commit form. Ignored when target-branch is set.'
+    required: false
+    default: '[]'
+  pr-number:
+    description: 'Number of the source pull request.'
+    required: false
+    default: ''
+  target-branch:
+    description: 'One release branch, instead of target-branches.'
+    required: false
+    default: ''
+  backport-branch:
+    description: 'The backport branch of target-branch, instead of the one pr-number names.'
+    required: false
+    default: ''
+  github-token:
+    description: 'Token with contents write on the repository, to fetch and push the backport branch, and pull-requests write, to comment on the backport PR. Supplied to git through the environment, never argv or .git/config.'
+    required: true
+  push:
+    description: 'false builds the commit without pushing it or commenting (dry run).'
+    required: false
+    default: 'true'
+
+outputs:
+  conclusion:
+    description: 'carried (a commit deleted files on at least one branch), unchanged (nothing to carry), skipped (no backport branch, or missing input) or failed. With several branches the first of failed, carried, unchanged, skipped wins.'
+    value: ${{ steps.carry.outputs.conclusion || 'failed' }}
+  reason:
+    description: 'One-line explanation per branch.'
+    value: ${{ steps.carry.outputs.reason || 'the carry step did not run; see its log' }}
+  result:
+    description: 'JSON array with one object per branch: target, branch, conclusion, reason, and when it ran, deleted (paths), review (paths the release branch had deleted) and commit.'
+    value: ${{ steps.carry.outputs.result || '[]' }}
+
+runs:
+  using: composite
+  steps:
+    # The script exits 0 on every path it controls; continue-on-error covers
+    # the rest (a missing interpreter), so a backport is never failed by it.
+    - name: Carry deletions the cherry-pick kept
+      id: carry
+      continue-on-error: true
+      shell: bash
+      env:
+        TARGET_BRANCHES: ${{ inputs.target-branches }}
+        PR_NUMBER: ${{ inputs.pr-number }}
+        TARGET_BRANCH: ${{ inputs.target-branch }}
+        BACKPORT_BRANCH: ${{ inputs.backport-branch }}
+        PUSH: ${{ inputs.push }}
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: python3 "${{ github.action_path }}/src/carry.py"

@@ -1,0 +1,58 @@
+name: Test backport-carry-deletions
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/actions/backport-carry-deletions/**'
+      - '.github/workflows/test-backport-carry-deletions.yaml'
+  pull_request:
+    paths:
+      - '.github/actions/backport-carry-deletions/**'
+      - '.github/workflows/test-backport-carry-deletions.yaml'
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Run backport-carry-deletions pytest
+        run: uv run --with pytest==8.3.3 pytest .github/actions/backport-carry-deletions/test/ -q
+
+  # The composite's own contract: when the script cannot start it writes no
+  # outputs, and the action must still report conclusion=failed and stay green.
+  smoke-no-interpreter:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Shadow python3 with one that cannot start
+        run: |
+          mkdir -p "$RUNNER_TEMP/broken"
+          printf '#!/bin/sh\nexit 127\n' > "$RUNNER_TEMP/broken/python3"
+          chmod +x "$RUNNER_TEMP/broken/python3"
+          echo "$RUNNER_TEMP/broken" >> "$GITHUB_PATH"
+      - name: Run backport-carry-deletions
+        id: carry
+        uses: ./.github/actions/backport-carry-deletions
+        with:
+          target-branches: '["release-0.0"]'
+          pr-number: '0'
+          github-token: ${{ github.token }}
+          push: 'false'
+      - name: Verify it reported failed
+        env:
+          CONCLUSION: ${{ steps.carry.outputs.conclusion }}
+          REASON: ${{ steps.carry.outputs.reason }}
+        run: |
+          echo "conclusion=$CONCLUSION reason=$REASON"
+          [ "$CONCLUSION" = failed ]
+          [ -n "$REASON" ]
