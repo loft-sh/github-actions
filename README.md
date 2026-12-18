@@ -260,6 +260,14 @@ backport link sweep and performs no mutation.
 
 See [select-backport-source-prs README](./.github/actions/select-backport-source-prs/README.md) for inputs, outputs, and tests.
 
+### Backport Carry Deletions Action
+
+Deletes, on a backport branch, the files the source change deletes but a conflicted cherry-pick kept. With `commitConflicts`, a modify/delete conflict leaves the release branch's copy in place with no conflict markers, so the deletion was lost without a trace (DEVOPS-2324). Reads the `# Conflicts:` list each backport commit records, pushes one deletion commit and comments on the backport PR; files the release branch had deleted and the pick brought back are reported, not changed. Wired into [`backport.yaml`](./docs/workflows/backport.md) after the cherry-picks and run first by `backport-fix-imports`; advisory, never fails the job.
+
+**Location:** `.github/actions/backport-carry-deletions`
+
+See [backport-carry-deletions README](./.github/actions/backport-carry-deletions/README.md) for inputs, outputs, and tests.
+
 ### Backport Fix Imports Action
 
 Repairs Go module paths on a backport branch whose target release line is on an older module major than its source, for example a v5 `main` backported to a v4 release branch. Rewrites the import paths of modules the repository owns, moves files added under a source-only staging directory, resolves conflict hunks made only of import lines, and pushes one fix commit. Conflicts in real code are left for the assignee, listed in a sticky PR comment. Wired into [`backport.yaml`](./docs/workflows/backport.md) behind `fix-imports`; advisory, never fails the job.

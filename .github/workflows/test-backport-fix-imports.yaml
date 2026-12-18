@@ -5,10 +5,12 @@ on:
     branches: [main]
     paths:
       - '.github/actions/backport-fix-imports/**'
+      - '.github/actions/backport-carry-deletions/**'
       - '.github/workflows/test-backport-fix-imports.yaml'
   pull_request:
     paths:
       - '.github/actions/backport-fix-imports/**'
+      - '.github/actions/backport-carry-deletions/**'
       - '.github/workflows/test-backport-fix-imports.yaml'
 
 permissions:

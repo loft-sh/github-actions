@@ -12,6 +12,10 @@ wherever both sides edited the same import block.
 Run inside a full-history checkout of the repository, on a backport branch that
 already exists on the remote:
 
+0. Runs [`backport-carry-deletions`](../backport-carry-deletions/README.md) on
+   the branch: deletes the files the source change deletes but a conflicted
+   cherry-pick kept. It is here so `backport/v1`, whose workflow file is
+   frozen, gets it through this action's floating tag.
 1. Reads the root `go.mod` on the source and target branches and maps the
    modules the repository owns: the `module` line, and `replace` directives
    that point into the repository (`=> ./...`). Third-party modules are never

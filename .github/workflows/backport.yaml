@@ -170,6 +170,20 @@ jobs:
           # collapses when x is the empty string.
           auto_backport_label_prefix: ${{ inputs.legacy-split == false && 'backport-to-' || '' }}
 
+      # With commitConflicts the backport tool commits a modify/delete conflict
+      # as it stands: the release branch's copy of a file the source deletes
+      # stays, with no markers for conflict-check to find (DEVOPS-2324). Delete
+      # those files on each backport branch before fix-imports and CI read it.
+      # !cancelled(): one failed target must not stop the others' carry.
+      # Advisory; it never fails the job.
+      - name: Carry deletions the cherry-pick kept
+        if: ${{ !cancelled() && steps.pr-event.outputs.eligible == 'true' && steps.targets.outputs.targets != '[]' }}
+        uses: loft-sh/github-actions/.github/actions/backport-carry-deletions@backport-carry-deletions/v1 # zizmor: ignore[unpinned-uses] -- internal loft-sh/github-actions ref; reusable workflows check out the CALLER repo, so a local ./.github/actions path is not present here. @backport-carry-deletions/v1 is the floating coordination tag kept aligned with backport/v2 (see DEVOPS-923 pin-drift class).
+        with:
+          target-branches: ${{ steps.targets.outputs.targets }}
+          pr-number: ${{ fromJSON(needs.resolve-event.outputs.pr-event || '{}').pull_request.number }}
+          github-token: ${{ secrets.gh-access-token }} # zizmor: ignore[secrets-outside-env] -- PAT passed through workflow_call; pushes the deletion commit and comments on the backport PR
+
       - name: Info log
         if: ${{ success() && steps.pr-event.outputs.eligible == 'true' }}
         run: cat ~/.backport/backport.info.log
