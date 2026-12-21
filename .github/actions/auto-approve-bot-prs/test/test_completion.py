@@ -26,6 +26,10 @@ def check(name="build", conclusion="success", app=15368, id=1, status="completed
             "details_url": f"https://github.com/{REPO}/actions/runs/{run}/job/{id}"}
 
 
+def bot_pass():
+    return {**check("qa-review", id=5), "external_id": "qa-review-gate:bot"}
+
+
 class FakeGitHub:
     def __init__(self):
         self.pr = {"number": 123, "state": "open", "draft": False, "mergeable": True,
@@ -38,7 +42,7 @@ class FakeGitHub:
             "enforcement_level": "non_admins", "contexts": ["build"],
             "checks": [{"context": "build", "app_id": 15368}]}}
         self.rules = []
-        self.runs = [check()]
+        self.runs = [check(), bot_pass()]
         self.statuses = []
         self.reviews = []
         self.writes = []
@@ -169,8 +173,8 @@ class CompletionTests(unittest.TestCase):
             return {**check("qa-review", id=id, app=app), "external_id": external_id}
         cases = [("bot pass", [qa("qa-review-gate:bot")], 1),
                  ("bot pass graded against a base", [qa("qa-review-gate:bot^release-5.0")], 1),
-                 ("no gate in this repo", [], 1),
-                 ("another app's run is not the gate", [qa("qa-review-gate:scope", app=99)], 1),
+                 ("no gate in this repo", [], 0),
+                 ("another app's run is not the gate", [qa("qa-review-gate:scope", app=99)], 0),
                  ("a person's push, out of scope", [qa("qa-review-gate:scope^release-5.0")], 0),
                  ("override", [qa("qa-review-gate:override")], 0),
                  ("panel verdict, no external id", [qa("")], 0),
@@ -181,6 +185,17 @@ class CompletionTests(unittest.TestCase):
                 self.api.runs = [check()] + qa_runs
                 self.evaluate()
                 self.assertEqual(len(self.api.writes), approvals)
+
+    def test_missing_qa_gate_warns_with_remedy(self):
+        self.api.runs = [check()]
+        self.api.rules = [{"type": "required_status_checks", "parameters": {
+            "required_status_checks": [{"context": "qa-review", "integration_id": 15368}]}}]
+        with patch("builtins.print") as printer:
+            self.evaluate()
+        self.assertEqual(self.api.writes, [])
+        self.assertTrue(any("::warning::" in call.args[0] and
+                            "add the qa-review gate to the repository" in call.args[0]
+                            for call in printer.call_args_list))
 
     def test_reconcile_existing_approval_is_noop(self):
         self.reconcile()
@@ -227,7 +242,7 @@ class CompletionTests(unittest.TestCase):
         self.assertEqual(len(self.api.writes), 1)
 
     def test_skipped_rerun_cannot_hide_failure_but_successful_rerun_can(self):
-        self.api.runs = [check(conclusion="failure"), check(conclusion="skipped", id=2)]
+        self.api.runs = [check(conclusion="failure"), check(conclusion="skipped", id=2), bot_pass()]
         self.evaluate()
         self.assertEqual(self.api.writes, [])
         self.api.runs.append(check(id=3))
@@ -331,7 +346,7 @@ class CompletionTests(unittest.TestCase):
                     "required_status_checks": [{"context": "lint", "integration_id": 15368}]}}]
                 self.evaluate()
                 self.assertEqual(self.api.writes, [])
-                self.api.runs = [check("lint")]
+                self.api.runs = [check("lint"), bot_pass()]
                 self.evaluate()
                 self.assertEqual(len(self.api.writes), 1)
 
@@ -350,7 +365,7 @@ class CompletionTests(unittest.TestCase):
 
     def test_unpinned_legacy_status_can_satisfy_requirement(self):
         self.api.protection["required_status_checks"]["checks"][0]["app_id"] = None
-        self.api.runs = []
+        self.api.runs = [bot_pass()]
         self.api.statuses = [{"context": "build", "id": 1, "state": "pending"}]
         self.evaluate()
         self.assertEqual(self.api.writes, [])
@@ -408,7 +423,7 @@ class CompletionTests(unittest.TestCase):
         for name, e2e_runs, approvals in cases:
             with self.subTest(name):
                 self.api = FakeGitHub()
-                self.api.runs = [check()] + e2e_runs
+                self.api.runs = [check(), bot_pass()] + e2e_runs
                 self.evaluate_with_e2e()
                 self.assertEqual(len(self.api.writes), approvals)
 
@@ -431,7 +446,7 @@ class CompletionTests(unittest.TestCase):
         self.assertEqual(self.api.writes, [])
 
     def test_required_checks_still_gate_alongside_extra_checks(self):
-        self.api.runs = [check(conclusion="failure"), check(E2E, id=2)]
+        self.api.runs = [check(conclusion="failure"), check(E2E, id=2), bot_pass()]
         self.evaluate_with_e2e()
         self.assertEqual(self.api.writes, [])
 
@@ -474,7 +489,7 @@ class CompletionTests(unittest.TestCase):
         for name, e2e_runs, approvals in cases:
             with self.subTest(name):
                 self.api = FakeGitHub()
-                self.api.runs = [check()] + e2e_runs
+                self.api.runs = [check(), bot_pass()] + e2e_runs
                 self.evaluate_with_e2e()
                 self.assertEqual(len(self.api.writes), approvals)
 
@@ -488,12 +503,12 @@ class CompletionTests(unittest.TestCase):
         for name, e2e in cases:
             with self.subTest(name):
                 self.api = FakeGitHub()
-                self.api.runs = [check(), e2e]
+                self.api.runs = [check(), e2e, bot_pass()]
                 self.evaluate_with_e2e()
                 self.assertEqual(self.api.writes, [])
         self.api = FakeGitHub()
         self.api.workflow_runs["1"]["head_sha"] = "c" * 40
-        self.api.runs = [check(), check(E2E, id=2)]
+        self.api.runs = [check(), check(E2E, id=2), bot_pass()]
         self.evaluate_with_e2e()
         self.assertEqual(self.api.writes, [])
 
@@ -537,13 +552,13 @@ class CompletionTests(unittest.TestCase):
             with self.subTest(name):
                 self.api = FakeGitHub()
                 self.api.jobs = {"7": {**job, **change}}
-                self.api.runs = [check(), forged]
+                self.api.runs = [check(), forged, bot_pass()]
                 self.evaluate_with_e2e()
                 self.assertEqual(len(self.api.writes), approvals)
 
     def test_forged_success_cannot_hide_the_jobs_own_failure(self):
         forged = {**check(E2E, id=9), "details_url": f"https://github.com/{REPO}/actions/runs/1/job/2"}
-        self.api.runs = [check(), check(E2E, "failure", id=2), forged]
+        self.api.runs = [check(), check(E2E, "failure", id=2), forged, bot_pass()]
         self.evaluate_with_e2e()
         self.assertEqual(self.api.writes, [])
 
@@ -583,7 +598,7 @@ class CompletionTests(unittest.TestCase):
                 if "3" in change:
                     self.api.workflow_runs["3"] = {"event": "pull_request", "head_sha": SHA,
                                                    "created_at": change["3"]}
-                self.api.runs = [check()] + e2e_runs
+                self.api.runs = [check(), bot_pass()] + e2e_runs
                 self.evaluate_with_e2e()
                 self.assertEqual(self.api.writes, [])
                 completion.reconcile(self.api, self.api, REPO, {"loft-bot"}, set(), E2E_GATE)
@@ -614,7 +629,7 @@ class CompletionTests(unittest.TestCase):
         self.retarget()
         self.api.workflow_runs["3"] = {"event": "pull_request", "head_sha": SHA,
                                        "created_at": "2026-11-17T10:45:00Z"}
-        self.api.runs = [check(), check(E2E, "failure", id=2), check(E2E, id=4, run=3)]
+        self.api.runs = [check(), check(E2E, "failure", id=2), check(E2E, id=4, run=3), bot_pass()]
         self.evaluate_with_e2e()
         self.assertEqual(self.api.writes, [])
         completion.reconcile(self.api, self.api, REPO, {"loft-bot"}, set(), E2E_GATE)
@@ -683,26 +698,26 @@ class CompletionTests(unittest.TestCase):
             with self.subTest(name):
                 self.api = FakeGitHub()
                 self.unprotected()
-                self.api.runs, self.api.statuses = runs, statuses
+                self.api.runs, self.api.statuses = runs + [bot_pass()], statuses
                 self.evaluate_with_e2e()
                 self.assertEqual(len(self.api.writes), approvals)
 
     def test_branch_without_required_checks_leaves_a_retargeted_pr_unapproved(self):
         self.unprotected()
         self.retarget()
-        self.api.runs = [check(), check(E2E, id=2)]
+        self.api.runs = [check(), check(E2E, id=2), bot_pass()]
         self.evaluate_with_e2e()
         self.assertEqual(self.api.writes, [])
 
     def test_branch_without_required_checks_is_refused_without_extra_checks(self):
         self.unprotected()
-        self.api.runs = [check(), check(E2E, id=2)]
+        self.api.runs = [check(), check(E2E, id=2), bot_pass()]
         self.evaluate()
         self.assertEqual(self.api.writes, [])
 
     def test_branch_without_required_checks_reconciles_and_gates_the_test_merge(self):
         self.unprotected()
-        self.api.runs = [check(), check(E2E, id=2)]
+        self.api.runs = [check(), check(E2E, id=2), bot_pass()]
         self.api.pr["merge_commit_sha"] = "d" * 40
         original = self.api.items
 
@@ -721,7 +736,7 @@ class CompletionTests(unittest.TestCase):
     def test_required_workflow_rule_still_refuses_with_extra_checks(self):
         self.unprotected()
         self.api.rules = [{"type": "workflows"}]
-        self.api.runs = [check(), check(E2E, id=2)]
+        self.api.runs = [check(), check(E2E, id=2), bot_pass()]
         self.evaluate_with_e2e()
         self.assertEqual(self.api.writes, [])
 
