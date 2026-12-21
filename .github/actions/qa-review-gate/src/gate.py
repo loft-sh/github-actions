@@ -121,6 +121,41 @@ OUTSIDE_NOTE = ("This PR comes from outside the organization. Before you comment
                 "no clear reason, or carries text aimed at the reviewer.")
 OVERRIDE_HINT = ("Override with `/qa-review override [<reason>]` (`/qa-review override <sha> "
                  "[<reason>]` when the panel has not posted on this head).")
+# The panel's handoff once a PR reached its review limit (loft-sh/ai-agents#664): a body-only
+# review with no qa-review marker. Every later /vcluster-review gets the same handoff, so the
+# check must send the author to a person, not back to the panel.
+LIMIT_REVIEW = re.compile(r"\AReview run: limit, head (?P<head>[0-9a-f]{40})\b")
+LIMIT_TITLE = "panel review limit reached, a code owner decides"
+
+
+def limit_summary(review_url, head):
+    where = f" ({review_url})" if review_url else ""
+    return ("The review panel stopped: this PR had the most panel reviews it gets" + where + ". "
+            "Commenting `/vcluster-review` again only posts the limit again. A code owner reviews what "
+            "is left, and a tech lead or QA engineer clears this check with "
+            f"`/qa-review override {head[:7]} [<reason>]`.")
+
+
+def limit_review(repo, number, token, panel_login):
+    """The URL of the panel's limit handoff on the PR, or "" when there is none or the reviews
+    cannot be read (then the check asks for /vcluster-review as before, and the panel's own
+    handoff corrects it). One handoff is enough: every request after the limit is refused too."""
+    if not panel_login or not number:
+        return ""
+    try:
+        pages = gh_api([f"repos/{repo}/pulls/{number}/reviews?per_page=100", "--paginate", "--slurp"], token)
+    except (GateError, ValueError) as error:
+        print(f"::warning::qa-review-gate: cannot read the reviews of #{number} ({error}); "
+              "the check asks for /vcluster-review")
+        return ""
+    found = ""
+    for page in pages if isinstance(pages, list) else []:
+        for review in page if isinstance(page, list) else []:
+            body = review.get("body") if isinstance(review, dict) else None
+            if (isinstance(body, str) and LIMIT_REVIEW.match(body)
+                    and (review.get("user") or {}).get("login") == panel_login):
+                found = review.get("html_url") or f"https://github.com/{repo}/pull/{number}"
+    return found
 
 
 class GateError(Exception):
@@ -350,13 +385,16 @@ def current_base(repo, number, token):
     return ((gh_api([f"repos/{repo}/pulls/{number}"], token).get("base") or {}).get("ref", ""))
 
 
-def decide_scope(event, repo, token, qa_paths, check_name, test_check="qa-test-run", review=None):
+def decide_scope(event, repo, token, qa_paths, check_name, test_check="qa-test-run", review=None,
+                 panel_login=""):
     """Pass a PR that touches no QA-owned path: the panel never runs on it (the dispatcher
     triggers on these paths only), so a required check would block it for nothing. The verdict
     depends on the base, so a retarget (`edited` with a base change, same head) grades again
     and takes a pass back when the new diff is in scope. With `review` (`review-paths`), a PR
     outside the QA-owned paths that touches a review path waits for a panel review of this
-    commit instead: nothing starts the panel there, so the author comments `/vcluster-review`."""
+    commit instead: nothing starts the panel there, so the author comments `/vcluster-review`.
+    With `panel_login`, a PR the panel already handed off at its review limit waits for a person
+    instead: the panel refuses every new request there."""
     pr = event.get("pull_request") or {}
     action = event.get("action")
     if action == "edited" and not (event.get("changes") or {}).get("base"):
@@ -375,11 +413,14 @@ def decide_scope(event, repo, token, qa_paths, check_name, test_check="qa-test-r
         return {"skip": "the panel's verdict, a request for a person or an override owns both checks"}
 
     def placeholders(reason):
+        limit = limit_review(repo, pr.get("number"), token, panel_login)
+        who = LIMIT_TITLE if limit else "the panel decides"
+        ask = limit_summary(limit, head) if limit else "comment /vcluster-review for the panel."
         return {"checks": [{"name": n, "head_sha": head, "conclusion": "action_required",
                             "external_id": SCOPE_EXTERNAL_ID,
-                            "title": f"{labels[n]}: {reason} after retarget to {base_ref}, the panel decides",
+                            "title": f"{labels[n]}: {reason} after retarget to {base_ref}, {who}",
                             "summary": f"After the retarget to {base_ref} the earlier out-of-scope pass no longer "
-                                       f"applies ({reason}): comment /vcluster-review for the panel.\n\n"
+                                       f"applies ({reason}): {ask}\n\n"
                                        f"PR: {pr.get('html_url', '')}"} for n in names],
                 "request_qa_review": False, "pr_number": pr.get("number"), "base_ref": base_ref}
     try:
@@ -395,7 +436,12 @@ def decide_scope(event, repo, token, qa_paths, check_name, test_check="qa-test-r
         if action != "edited":
             # Without a check the PR shows only "Expected", and nothing tells the author what to do.
             # A draft needs no comment when its author is one the dispatcher reviews by itself.
-            if owned:
+            limit = limit_review(repo, pr.get("number"), token, panel_login)
+            if limit:
+                # Past the panel's review limit a new commit goes to a person, not back to the panel.
+                title = LIMIT_TITLE
+                why = limit_summary(limit, head)
+            elif owned:
                 how = "mark the PR ready or comment /vcluster-review" if pr.get("draft") else "comment /vcluster-review"
                 title = f"waiting for the panel review, {how}"
                 why = (f"{len(owned)} changed file(s) under a QA-owned path, so the review "
@@ -490,7 +536,7 @@ def backport_pass(decision, pr, check_name):
 
 
 def decide_pull_request(event, repo, token, bots, qa_paths, check_name, test_check="qa-test-run",
-                        passed_before=lambda sha: False, backports_pass=False, review=None):
+                        passed_before=lambda sha: False, backports_pass=False, review=None, panel_login=""):
     """A pull_request event: the trusted-bot pass first, then the QA-scope pass for any other
     PR. A trusted bot PR whose exemption was declined is graded like any other PR, so its head
     never stays without a check. With `backports_pass`, a person's push on a `backport/` bot PR
@@ -511,7 +557,7 @@ def decide_pull_request(event, repo, token, bots, qa_paths, check_name, test_che
     carried = carry_override(event, repo, token, qa_paths, check_name, test_check, review)
     if carried:
         return carried
-    decision = decide_scope(event, repo, token, qa_paths, check_name, test_check, review)
+    decision = decide_scope(event, repo, token, qa_paths, check_name, test_check, review, panel_login)
     # A re-run on a head the panel, a person or an override already decided must not write over it.
     if (backports_pass and event.get("action") == "synchronize" and bots.get(bot_pr(pr, bots)) == "backport/"
             and scope_writable(repo, (pr.get("head") or {}).get("sha", ""), check_name, graded, token)):
@@ -564,7 +610,7 @@ def regrade_if_retargeted(event, repo, token, qa_paths, check_name, test_check, 
         return None
     edited = {"action": "edited", "changes": {"base": {"ref": {"from": (pr.get("base") or {}).get("ref", "")}}},
               "pull_request": current, "sender": event.get("sender") or {}}
-    decision = decide_scope(edited, repo, token, qa_paths, check_name, test_check, review)
+    decision = decide_scope(edited, repo, token, qa_paths, check_name, test_check, review, panel_login)
     if "skip" in decision:
         print(f"::notice::qa-review-gate: {decision['skip']}")
         return None
@@ -641,7 +687,7 @@ def sweep_one(repo, token, number, queued_sha, qa_paths, check_name, test_check,
         print(f"qa-review-gate: #{number} {head[:7]} has both checks")
         return False
     event = {"action": "opened", "pull_request": pr, "sender": pr.get("user") or {}}
-    decision = decide_scope(event, repo, token, qa_paths, check_name, test_check, review)
+    decision = decide_scope(event, repo, token, qa_paths, check_name, test_check, review, panel_login)
     reason = decision.get("skip")
     if reason:
         print(f"::warning::qa-review-gate: #{number} {head[:7]} still lacks {', '.join(missing)} ({reason}); "
@@ -663,7 +709,19 @@ def decide_review(event, panel_login, check_name):
     if author != panel_login:
         return {"skip": f"review by {author or 'unknown'}, not the panel ({panel_login})"}
     pr = event.get("pull_request") or {}
-    parsed = parse_marker(review.get("body"))
+    body = review.get("body")
+    limit = LIMIT_REVIEW.match(body) if isinstance(body, str) else None
+    if limit:
+        head, current = limit["head"], (pr.get("head") or {}).get("sha", "")
+        if head != current:
+            return {"skip": f"limit handoff is for {head[:7]}, PR head is {current[:7] or 'unknown'}"}
+        return {"check": {"name": check_name, "head_sha": head, "conclusion": "action_required",
+                          "title": f"QA review: {LIMIT_TITLE}",
+                          "summary": limit_summary(review.get("html_url", ""), head),
+                          "external_id": SCOPE_EXTERNAL_ID},
+                "request_qa_review": False, "assign_author": False, "limit": True,
+                "pr_number": pr.get("number"), "base_ref": (pr.get("base") or {}).get("ref", "")}
+    parsed = parse_marker(body)
     if parsed is None:
         return {"skip": "panel review carries no qa-review marker"}
     verdict, classes, head, base = parsed
@@ -732,6 +790,16 @@ def collect_review(event, repo, token, panel_login, check_name, test_check="qa-t
     `review`, a PR that touches a review path and no QA-owned path passes on any finished review."""
     decision = decide_review(event, panel_login, check_name)
     if "skip" in decision:
+        return decision
+    if decision.get("limit"):
+        # The handoff replaces only the check that waits for the panel: never a pass, a verdict,
+        # an override or a request for a person already on this head.
+        head = decision["check"]["head_sha"]
+        runs = from_actions(gh_api([f"repos/{repo}/commits/{head}/check-runs?check_name={check_name}&filter=all&per_page=100"], token).get("check_runs"))
+        newest = max(runs, key=lambda run: run.get("id", 0), default=None)
+        if newest and not (kind(newest) == SCOPE_EXTERNAL_ID and newest.get("conclusion") != "success"):
+            return {"skip": f"the limit handoff leaves {check_name} on {head[:7]} as it is: it is no longer waiting for the panel"}
+        decision["checks"] = [decision.pop("check")]
         return decision
     head = decision["check"]["head_sha"]
     pr_number = decision["pr_number"]
@@ -1758,7 +1826,7 @@ def main():
                                        qa_paths, check_name, test_check,
                                        passed_before=lambda sha: wait_for_bot_pass(repo, sha, check_name, token),
                                        backports_pass=os.environ.get("INPUT_BACKPORT_PASS", "") == "true",
-                                       review=review)
+                                       review=review, panel_login=panel_login)
     elif mode == "sweep":
         number = os.environ.get("INPUT_PR_NUMBER", "").strip()
         if number:
