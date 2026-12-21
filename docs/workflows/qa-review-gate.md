@@ -11,6 +11,11 @@ composite action of the same name, adding a sparse checkout of this repo at the
 revision the caller's tag resolved to and the mode selection from the event name. The
 caller filters the events in its job `if:` so most reviews and comments spin no runner.
 
+Once the panel hands a PR off at its review limit (`Review run: limit`, loft-sh/ai-agents#664),
+`qa-review` on that PR says "panel review limit reached, a code owner decides" instead of asking
+for `/vcluster-review`, on the handoff's head and on every later push: the panel refuses every new
+review there, so a person decides and an override clears the check.
+
 Caller (vcluster-pro, loft-enterprise):
 
 ```yaml
