@@ -3080,3 +3080,147 @@ def test_an_override_does_not_carry_past_a_push_under_a_review_path(monkeypatch)
     decision = push_after_override(monkeypatch, ["pkg/storage/controller.go"], review=REVIEW)
     assert all(c["external_id"] == gate.SCOPE_EXTERNAL_ID for c in decision["checks"])
     assert decision["checks"][0]["conclusion"] == "action_required"
+
+
+# The panel's review limit (loft-sh/ai-agents#664): past it, every /vcluster-review gets a body-only
+# handoff and no verdict, so the check must send the PR to a person instead of back to the panel.
+LIMIT_URL = "https://github.com/o/r/pull/12#pullrequestreview-77"
+
+
+def limit_handoff(head=HEAD, login="loft-bot", url=LIMIT_URL):
+    return {"user": {"login": login}, "html_url": url,
+            "body": f"Review run: limit, head {head}\n\nPanel review limit (3) reached. "
+                    "A code owner reviews what is left. Where the QA gate runs, clear qa-review with /qa-review override."}
+
+
+def limit_api(files, reviews=(), fail=None):
+    def api(args, token, payload=None):
+        if "check-runs?" in args[0]:
+            return {"check_runs": []}
+        if "/reviews" in args[0]:
+            if fail:
+                raise fail
+            return [list(reviews)]
+        return {"files": [{"filename": f} for f in files]}
+    return api
+
+
+@pytest.mark.parametrize("path", ["pkg/foo.go", "e2e/a.go"])
+def test_a_push_past_the_review_limit_waits_for_a_person_not_the_panel(monkeypatch, path):
+    # #10152 and vcluster-pro#2963 (Dec 18): each push re-armed "comment /vcluster-review", and the
+    # panel refused every one. Under a review path and under a QA-owned path alike.
+    event, files = human_pr_event([path], action="synchronize")
+    monkeypatch.setattr(gate, "gh_api", limit_api(files, [panel_review(head=OTHER), limit_handoff(head=OTHER)]))
+    review = gate.decide_scope(event, "o/r", "tok", QA_PATHS, "qa-review", review=REVIEW,
+                               panel_login="loft-bot")["checks"][0]
+    assert (review["conclusion"], review["external_id"]) == ("action_required", gate.SCOPE_EXTERNAL_ID)
+    assert review["title"] == "QA review: panel review limit reached, a code owner decides"
+    assert "/vcluster-review` again only posts the limit again" in review["summary"]
+    assert f"`/qa-review override {HEAD[:7]} [<reason>]`" in review["summary"]
+    assert LIMIT_URL in review["summary"]
+
+
+@pytest.mark.parametrize("reviews, fail", [
+    ([panel_review()], None),                                         # reviews, but no handoff yet
+    ([limit_handoff(login="someone-else")], None),                    # a person quoting the handoff
+    ([{**limit_handoff(), "body": "quote: Review run: limit, head " + HEAD}], None),  # not the first line
+    ([{"user": {"login": "loft-bot"}, "body": None}, "not a review"], None),          # odd shapes
+    ((), gate.GateError("gh api reviews failed: 502")),
+    ((), ValueError("Expecting value")),                              # the body read is not JSON
+])
+def test_without_a_limit_handoff_the_check_still_asks_for_the_panel(monkeypatch, capsys, reviews, fail):
+    event, files = human_pr_event(["pkg/foo.go"], action="synchronize")
+    monkeypatch.setattr(gate, "gh_api", limit_api(files, reviews, fail))
+    review = gate.decide_scope(event, "o/r", "tok", QA_PATHS, "qa-review", review=REVIEW,
+                               panel_login="loft-bot")["checks"][0]
+    assert review["title"] == "QA review: waiting for a panel review of this commit, comment /vcluster-review"
+    assert ("cannot read the reviews of #12" in capsys.readouterr().out) is (fail is not None)
+
+
+def test_a_reviews_payload_that_is_not_a_list_reads_as_no_handoff(monkeypatch):
+    event, files = human_pr_event(["pkg/foo.go"], action="synchronize")
+    monkeypatch.setattr(gate, "gh_api", lambda args, token, payload=None:
+                        {"check_runs": []} if "check-runs?" in args[0] else {"files": [{"filename": "pkg/foo.go"}]})
+    review = gate.decide_scope(event, "o/r", "tok", QA_PATHS, "qa-review", review=REVIEW,
+                               panel_login="loft-bot")["checks"][0]
+    assert review["title"].endswith("comment /vcluster-review")
+
+
+def test_without_a_panel_login_the_scope_check_reads_no_reviews(monkeypatch):
+    event, files = human_pr_event(["pkg/foo.go"], action="synchronize")
+    seen = []
+    monkeypatch.setattr(gate, "gh_api", files_api(files, seen))
+    gate.decide_scope(event, "o/r", "tok", QA_PATHS, "qa-review", review=REVIEW)
+    assert not any("/reviews" in url for url in seen)
+
+
+def test_a_retarget_past_the_review_limit_asks_a_person(monkeypatch):
+    event, files = human_pr_event(["pkg/foo.go"], action="edited")
+    event["changes"] = {"base": {"ref": {"from": "release-1.0"}}}
+    monkeypatch.setattr(gate, "gh_api", limit_api(files, [limit_handoff(head=OTHER)]))
+    checks = gate.decide_scope(event, "o/r", "tok", QA_PATHS, "qa-review", review=REVIEW,
+                               panel_login="loft-bot")["checks"]
+    for check in checks:
+        assert check["title"].endswith("after retarget to main, panel review limit reached, a code owner decides")
+        assert "/vcluster-review for the panel" not in check["summary"]
+        assert f"/qa-review override {HEAD[:7]}" in check["summary"]
+
+
+def test_main_bot_mode_passes_the_panel_login_to_the_scope_check(tmp_path, monkeypatch):
+    event, files = human_pr_event(["pkg/foo.go"], action="synchronize")
+    event_file = tmp_path / "event.json"
+    event_file.write_text(json.dumps(event))
+    for key, value in {"INPUT_MODE": "bot", "INPUT_REVIEW_PATHS": "**", "GITHUB_EVENT_PATH": str(event_file),
+                       "GITHUB_REPOSITORY": "o/r", "INPUT_GITHUB_TOKEN": "tok", "INPUT_PANEL_LOGIN": "loft-bot"}.items():
+        monkeypatch.setenv(key, value)
+    writes = []
+    def api(args, token, payload=None):
+        if "/compare/" in args[0]:
+            return {"files": [{"filename": f} for f in files]}
+        if "/reviews" in args[0]:
+            return [[limit_handoff(head=OTHER)]]
+        if args[0] == "repos/o/r/pulls/12":
+            return {"number": 12, "base": {"ref": "main", "sha": BASE}, "head": {"sha": HEAD}}
+        if payload is not None:
+            writes.append(payload)
+            return {"id": 1}
+        return {}
+    monkeypatch.setattr(gate, "gh_api", api)
+    assert gate.main() == 0
+    review = next(w for w in writes if w["name"] == "qa-review")
+    assert review["output"]["title"] == "QA review: panel review limit reached, a code owner decides"
+
+
+def test_the_limit_handoff_replaces_the_waiting_check_on_its_head(monkeypatch):
+    event = review_event(body=limit_handoff()["body"])
+    waiting = {"id": 5, "conclusion": "action_required", "external_id": gate.SCOPE_EXTERNAL_ID,
+               "app": {"slug": "github-actions"}, "output": {"title": "QA review: waiting for a panel review"}}
+    monkeypatch.setattr(gate, "gh_api", review_api(check_runs=[waiting]))
+    decision = gate.collect_review(event, "o/r", "tok", "loft-bot", "qa-review", review=REVIEW)
+    (check,) = decision["checks"]
+    assert (check["name"], check["head_sha"], check["conclusion"]) == ("qa-review", HEAD, "action_required")
+    assert check["title"] == "QA review: panel review limit reached, a code owner decides"
+    assert decision["request_qa_review"] is False and decision["assign_author"] is False
+    assert decision["base_ref"] == "main"
+
+
+@pytest.mark.parametrize("newest", [
+    {"conclusion": "success", "external_id": gate.SCOPE_EXTERNAL_ID},                      # out of scope
+    {"conclusion": "success", "external_id": gate.OVERRIDE_EXTERNAL_ID},                   # a person cleared it
+    {"conclusion": "failure", "external_id": f"{gate.VERDICT_EXTERNAL_ID}{gate.BASE_SEP}main"},  # a verdict
+    {"conclusion": "action_required", "external_id": gate.HUMAN_EXTERNAL_ID},              # QA decides
+])
+def test_the_limit_handoff_never_writes_over_a_decided_check(monkeypatch, newest):
+    event = review_event(body=limit_handoff()["body"])
+    run = {"id": 9, "app": {"slug": "github-actions"}, "output": {"title": "x"}, **newest}
+    monkeypatch.setattr(gate, "gh_api", review_api(check_runs=[run]))
+    assert "skip" in gate.collect_review(event, "o/r", "tok", "loft-bot", "qa-review", review=REVIEW)
+
+
+@pytest.mark.parametrize("login, head, reason", [
+    ("dev-x", HEAD, "not the panel"),
+    ("loft-bot", OTHER, "limit handoff is for"),
+])
+def test_a_limit_handoff_from_someone_else_or_for_another_head_is_ignored(login, head, reason):
+    event = review_event(login=login, body=limit_handoff(head=head)["body"])
+    assert reason in gate.decide_review(event, "loft-bot", "qa-review")["skip"]

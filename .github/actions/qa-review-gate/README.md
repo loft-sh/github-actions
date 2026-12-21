@@ -60,6 +60,16 @@ organization the waiting check also asks the member who comments `/vcluster-revi
 every commit since the last review first, because the review runs on the head as it is when it
 starts and the gate never starts one itself.
 
+The panel stops after a set number of panel reviews per PR (loft-sh/ai-agents#664) and posts a
+body-only `Review run: limit, head <sha>` review with no marker. Every later `/vcluster-review`
+gets the same handoff, so the gate never sends that PR back to the panel: the handoff turns a
+waiting `qa-review` on its head into "panel review limit reached, a code owner decides", and
+every later push or retarget gets that title too. The summary names the override, `/qa-review
+override <sha> [<reason>]`, for a tech lead or QA engineer. A pass, a verdict, an override or a
+request for a person already on the head stays. On each push the gate reads the PR's reviews
+for a handoff from the `panel-login` login; when they cannot be read, the check asks for
+`/vcluster-review` as before and the panel's own handoff corrects it.
+
 A PR that touches no QA-owned path (`qa-paths`, by default the top-level `e2e*/` trees,
 `staging/github.com/loft-sh/vcluster/e2e/` and the `.github/workflows/e2e*.yaml` files, the
 same paths the dispatcher starts the panel on, matched the same way: a star stays inside one
