@@ -202,7 +202,7 @@ jobs:
         id: app
         if: ${{ !cancelled() && steps.verify.outputs.verdict == 'ready' }}
         continue-on-error: true
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ inputs.github-app-id }}
           private-key: ${{ secrets.qa-gh-app-private-key }}
@@ -254,7 +254,7 @@ jobs:
 
       - name: Keep the verification result
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: flake-autopilot-verify-${{ inputs.pr-number }}-r${{ inputs.round }}
           path: |
@@ -391,7 +391,7 @@ jobs:
 
       - name: Keep the agent input and answer
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: flake-autopilot-revise-${{ inputs.pr-number }}-r${{ inputs.round }}
           path: |
